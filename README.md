@@ -53,10 +53,9 @@ project-ids-suricata/
 │   ├── nginx.conf          # Cấu hình web HTTP cổng 80 để nhận yêu cầu thử URI và User-Agent
 │   └── bind/               # Cấu hình bind9 (cổng 53): named.conf và zone db.ids.test
 ├── rules/local.rules       # Bốn luật mẫu phát hiện marker URI, User-Agent, DNS và SYN dồn dập
-├── scripts/run_live.sh     # Cập nhật repo và quản lý phiên live bằng systemd
-├── scripts/run_offline.sh  # Cập nhật repo, đọc từng PCAP và xuất EVE
-├── scripts/lib/            # Khóa checkout, cập nhật Git và kiểm tra cấu hình chung
-├── scripts/traffic_gen.sh  # Sinh traffic cho một ca thử: HTTP (curl), DNS (dig) hoặc SYN; chạy trên Client
+├── scripts/run_live.sh     # Quản lý phiên Suricata live bằng systemd
+├── scripts/run_offline.sh  # Chạy Suricata đọc từng PCAP và xuất EVE
+├── scripts/lib/            # Khóa checkout, chuẩn bị lượt chạy và kiểm tra cấu hình chung
 ├── src/                    # Mã Python đọc danh mục, xử lý log, đánh giá và tạo báo cáo
 │   ├── __init__.py         # Đánh dấu src là package Python để các module import và chạy cùng nhau
 │   ├── main.py             # Điều phối bộ ca thử: chạy live/offline, đánh giá, ghi kết quả và báo cáo
@@ -85,7 +84,6 @@ Từ thư mục gốc, cần Python >=3.10 và Bash; không cần cài thư vi�
 python3 -m src.main --check
 python3 -m src.main --list
 python3 -m unittest discover -s tests -v
-bash -n scripts/traffic_gen.sh
 ```
 
 `--check` kiểm tra hợp đồng CSV, không kiểm chứng traffic hay luật Suricata.
@@ -126,7 +124,7 @@ suricata -V
 sudo systemctl disable --now suricata
 ```
 
-Trên **Client**, cài `curl` bằng `sudo apt install -y curl`. Cho phép Client truy
+Trên **Client**, cần `python3` (có sẵn trên Ubuntu) để `src.main` sinh traffic qua SSH. Cho phép Client truy
 cập TCP/80 của Server qua mạng lab. Khi mở rộng sang ca DNS hoặc SYN, cấu hình
 firewall riêng cho các cổng tương ứng trong danh mục ca thử.
 
@@ -299,7 +297,8 @@ python3 -m src.main --mode live --iface TEN_CARD --client ubuntu@10.10.10.10 \
 ```
 
 Chế độ live tự chạy `run_live.sh start`, rồi với mỗi ca: bật `tcpdump` trên Server,
-gửi `scripts/traffic_gen.sh` qua SSH để sinh traffic từ Client (Client không cần
+gửi mã sinh traffic trong `src/main.py` qua SSH (`python3 -` trên Client, chỉ dùng
+thư viện chuẩn) để sinh traffic từ Client (Client không cần
 clone repo), dừng `tcpdump` và nghỉ `--gap` giây (mặc định 12, lớn hơn cửa sổ 10 giây
 của SID 1000004). Cuối cùng gọi `run_live.sh stop`, đọc EVE một lần và gán alert
 cho từng ca theo cửa sổ thời gian của ca đó. `--client local` chạy traffic ngay

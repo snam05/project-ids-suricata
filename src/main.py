@@ -255,18 +255,64 @@ def _script_output(cmd: list[str]) -> str:
     return done.stdout
 
 
-def traffic_command(case: TestCase, client: str) -> list[str]:
-    """Lệnh sinh traffic: gửi scripts/traffic_gen.sh qua stdin tới Client (hoặc chạy cục bộ)."""
-    s = case.input_spec
-    if case.protocol == "HTTP":
-        args = ["http", case.target_ip, str(case.target_port), s["uri"], s["user_agent"], str(s.get("repeat", 1))]
-    elif case.protocol == "DNS":
-        args = ["dns", case.target_ip, str(case.target_port), s["query"], s.get("qtype", "A"), str(s.get("tries", 1))]
-    else:
-        args = ["syn", case.target_ip, s["ports"]]
+# Mã sinh traffic chạy trên Client (qua `ssh USER@HOST python3 -`, mã gửi bằng stdin nên
+# Client không cần clone repo). Chỉ dùng thư viện chuẩn; biến SPEC được ghép phía trên.
+TRAFFIC_BODY = r'''
+import ipaddress, random, socket, struct
+
+ip = ipaddress.IPv4Address(SPEC["target_ip"])
+if not ip.is_private:
+    raise SystemExit("Chỉ gửi traffic tới IP private của lab")
+ip, port, spec = str(ip), int(SPEC["target_port"]), SPEC["input_spec"]
+
+if SPEC["protocol"] == "HTTP":
+    uri, ua = spec["uri"], spec["user_agent"]
+    if any(c in uri + ua for c in "\r\n"):
+        raise SystemExit("URI/User-Agent không được chứa CR/LF")
+    request = (f"GET {uri} HTTP/1.1\r\nHost: {ip}\r\nUser-Agent: {ua}\r\n"
+               "Accept: */*\r\nConnection: close\r\n\r\n").encode()
+    for _ in range(int(spec.get("repeat", 1))):  # mỗi request một kết nối mới
+        try:
+            with socket.create_connection((ip, port), timeout=5) as conn:
+                conn.sendall(request)
+                while conn.recv(4096):
+                    pass
+        except OSError as exc:
+            print("http:", exc)
+elif SPEC["protocol"] == "DNS":
+    qtypes = {"A": 1, "AAAA": 28, "TXT": 16, "MX": 15, "CNAME": 5}
+    name = b"".join(bytes([len(x)]) + x.encode() for x in spec["query"].rstrip(".").split(".")) + b"\0"
+    for _ in range(int(spec.get("tries", 1))):  # không retry trong một lần thử
+        query = struct.pack("!HHHHHH", random.getrandbits(16), 0, 1, 0, 0, 0) \
+            + name + struct.pack("!HH", qtypes[spec.get("qtype", "A").upper()], 1)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.settimeout(3)
+            try:
+                udp.sendto(query, (ip, port))
+                udp.recvfrom(512)
+            except OSError as exc:
+                print("dns:", exc)
+elif SPEC["protocol"] == "TCP_SYN":
+    low, _, high = spec["ports"].partition("-")
+    for dport in range(int(low), int(high or low) + 1):
+        try:  # cổng đóng trả RST ngay nên chỉ có đúng một SYN
+            socket.create_connection((ip, dport), timeout=1).close()
+        except OSError:
+            pass
+else:
+    raise SystemExit("Protocol không hỗ trợ")
+'''
+
+
+def traffic_command(case: TestCase, client: str) -> tuple[list[str], str]:
+    """Trả (lệnh, mã Python gửi qua stdin). client='local' chạy ngay trên Server để thử."""
+    payload = {"protocol": case.protocol, "target_ip": case.target_ip,
+               "target_port": case.target_port, "input_spec": case.input_spec}
+    code = f"SPEC = json.loads({json.dumps(json.dumps(payload))})\n" + TRAFFIC_BODY
+    code = "import json\n" + code
     if client == "local":
-        return ["bash", str(ROOT / "scripts/traffic_gen.sh"), *args]
-    return ["ssh", "-o", "BatchMode=yes", client, "bash", "-s", "--", *args]
+        return [sys.executable, "-I", "-"], code
+    return ["ssh", "-o", "BatchMode=yes", client, "python3", "-I", "-"], code
 
 
 def _start_capture(cfg: Settings, case: TestCase, pcap: Path) -> subprocess.Popen:
@@ -321,13 +367,11 @@ def run_live(cfg: Settings, run_ids: list[str]) -> list[CaseResult]:
                 case_dir = cfg.out_dir / f"r{lap}" / case.test_id
                 case_dir.mkdir(parents=True)
                 print(f"[{run_id}] {case.test_id} {case.description}", flush=True)
-                cmd = traffic_command(case, cfg.client)
+                cmd, code = traffic_command(case, cfg.client)
                 capture = _start_capture(cfg, case, case_dir / "input.pcap")
                 try:
                     t_start = datetime.now(timezone.utc)
-                    with open(ROOT / "scripts/traffic_gen.sh") as script:
-                        done = subprocess.run(cmd, capture_output=True, text=True, timeout=120,
-                                              stdin=script if cfg.client != "local" else None)
+                    done = subprocess.run(cmd, input=code, capture_output=True, text=True, timeout=120)
                     time.sleep(cfg.settle)
                     t_end = datetime.now(timezone.utc)
                 finally:
