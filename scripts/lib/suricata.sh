@@ -8,19 +8,6 @@ die() {
   exit 1
 }
 
-update_checkout() {
-  local branch status
-  command -v suricata >/dev/null || die 'Cần cài Suricata trên Server.'
-  branch=$(git branch --show-current)
-  [[ $branch == main ]] || die 'Chạy từ nhánh main của bản clone trên Server.'
-  status=$(git status --porcelain --untracked-files=no)
-  [[ -z $status ]] || \
-    die 'Bản clone có thay đổi đã theo dõi. Dùng bản clone triển khai sạch để cập nhật từ GitHub.'
-  git pull --quiet --ff-only origin main
-  [[ $(git rev-parse HEAD) == "$(git rev-parse FETCH_HEAD)" ]] || \
-    die 'HEAD khác origin/main. Kiểm tra commit cục bộ trước khi triển khai.'
-}
-
 set_suricata_args() {
   local run_dir=$1
   suricata_args=(
@@ -54,10 +41,8 @@ prepare_run() (
     flock 9
   fi
 
-  update_checkout >&2
+  command -v suricata >/dev/null || die 'Cần cài Suricata trên Server.'
   commit=$(git rev-parse HEAD)
-  git log -1 --no-patch --no-notes --no-show-signature --color=never \
-    --format="[commit][$mode] origin/main | %H | %cI | %an | %s" "$commit" >&2
   suricata -V >&2
   run_time=$(TZ=Asia/Ho_Chi_Minh date '+%Y%m%dT%H%M%S%z')
   run_dir=$(mktemp -d -- "$results_dir/${mode}_${run_time}.XXXXXX")

@@ -51,7 +51,7 @@ project-ids-suricata/
 ├── config/                 # Cấu hình mẫu cho Suricata và các dịch vụ nhận lưu lượng kiểm thử
 │   ├── suricata.yaml       # Cấu hình chính của lab: IP, bộ luật và các loại sự kiện EVE
 │   ├── nginx.conf          # Cấu hình web HTTP cổng 80 để nhận yêu cầu thử URI và User-Agent
-│   └── dnsmasq.conf        # Cấu hình DNS cổng 53 để nhận và trả lời truy vấn tên miền trong lab
+│   └── bind/               # Cấu hình bind9 (cổng 53): named.conf và zone db.ids.test
 ├── rules/local.rules       # Bốn luật mẫu phát hiện marker URI, User-Agent, DNS và SYN dồn dập
 ├── scripts/run_live.sh     # Cập nhật repo và quản lý phiên live bằng systemd
 ├── scripts/run_offline.sh  # Cập nhật repo, đọc từng PCAP và xuất EVE
@@ -94,7 +94,7 @@ xuất báo cáo hiện trả lỗi TODO (mã 2), không tạo kết quả thự
 ## Triển khai lab
 
 Server lab hiện dùng **Suricata 8.0.3 RELEASE**. Mỗi lượt dùng bản sao
-`config/suricata.yaml` và `rules/` lấy từ commit vừa kéo về. Bản sao và mã
+`config/suricata.yaml` và `rules/` lấy từ commit `HEAD` hiện tại. Bản sao và mã
 commit (`git-commit.txt`) nằm trong thư mục kết quả của lượt đó.
 
 Tên thư mục kết quả dùng giờ Việt Nam (UTC+7), có hậu tố `+0700` trong phần
@@ -106,7 +106,7 @@ thời gian. Ví dụ `results/live_20261113T171500+0700.A1b2C3/` là phiên t�
 | Máy | IP lab | Vai trò |
 | --- | --- | --- |
 | Client | `10.10.10.10/24` | Gửi lưu lượng thử |
-| Server | `10.10.10.20/24` | Chạy nginx và Suricata, lưu PCAP và EVE |
+| Server | `10.10.10.20/24` | Chạy nginx, bind9 và Suricata, lưu PCAP và EVE |
 
 Trên hai VM Ubuntu Server 24.04 LTS trong VirtualBox, dùng một adapter NAT để
 cài gói và kéo repo, cùng một adapter Internal Network tên `ids-lab` để thử.
@@ -120,7 +120,7 @@ và kiểm tra phiên bản thực tế trước khi thu số liệu.
 
 ```bash
 sudo apt update
-sudo apt install -y git nginx python3 tcpdump
+sudo apt install -y git nginx bind9 python3 tcpdump
 suricata -V
 sudo systemctl disable --now suricata
 ```
@@ -141,24 +141,32 @@ git switch main
 git pull --ff-only origin main
 ```
 
-Mỗi lần `run_live.sh start` hoặc `run_offline.sh` thực hiện các bước sau:
+Cập nhật và kiểm tra phiên bản commit dùng script riêng, chạy trước khi thử:
 
-1. Lấy khóa của bản clone và chạy `git pull --ff-only origin main`. Nếu một
-   lượt khác đang chuẩn bị đầu vào, lệnh đợi đến khi lấy được khóa.
-2. In một dòng `[commit][live]` hoặc `[commit][offline]` ngay sau khi cập nhật
-   thành công, trước phiên bản Suricata và bước kiểm tra config.
-3. Lưu mã commit, sao chép config và rules từ commit đó vào thư mục lượt, rồi
-   sao chép các PCAP đầu vào nếu chạy offline. Sau đó nhả khóa.
-4. Kiểm tra config và rules của lượt bằng `suricata -T --init-errors-fatal`.
-   Khi kiểm tra thành công, mở phiên live hoặc xử lý lần lượt từng PCAP.
+```bash
+scripts/update_repo.sh          # git pull --ff-only origin main, in commit hiện tại
+scripts/update_repo.sh check    # chỉ kiểm tra clone sạch, đúng main, khớp origin/main
+```
 
-Dòng commit hiển thị nhánh nguồn, mã đầy đủ, thời điểm commit kèm múi giờ, tác
-giả và dòng tiêu đề của thông điệp commit. Script in dòng này ra terminal qua
-`stderr` để có thể thu cùng các thông báo kiểm tra. Ví dụ định dạng:
+Dòng in ra gồm mã đầy đủ, thời điểm commit, tác giả và tiêu đề commit. Ví dụ:
 
 ```text
-[commit][live] origin/main | 0123456789abcdef0123456789abcdef01234567 | 2026-11-13T17:00:00+07:00 | Lan Nguyen | Update lab rules
+[commit] 0123456789abcdef0123456789abcdef01234567 | 2026-11-13T17:00:00+07:00 | Lan Nguyen | Update lab rules
 ```
+
+Dịch vụ nền và Suricata được tách riêng:
+
+- `scripts/start_lab.sh` / `scripts/stop_lab.sh` bật/tắt `nginx` và `bind9` bằng
+  config trong `config/`, không dùng config mặc định.
+- Suricata chạy riêng bằng `scripts/run_offline.sh` hoặc `scripts/run_live.sh`.
+  Hai lệnh này không tự cập nhật git; chúng dùng commit `HEAD` hiện tại của bản
+  clone. Mỗi lần chạy:
+
+1. Lấy khóa của bản clone. Nếu một lượt khác đang chuẩn bị đầu vào, lệnh đợi.
+2. Lưu mã commit `HEAD`, sao chép config và rules từ commit đó vào thư mục lượt,
+   rồi sao chép các PCAP đầu vào nếu chạy offline. Sau đó nhả khóa.
+3. Kiểm tra config và rules của lượt bằng `suricata -T --init-errors-fatal`.
+   Khi kiểm tra thành công, mở phiên live hoặc xử lý lần lượt từng PCAP.
 
 Nếu cần tra lại thông tin từ kết quả cũ, chạy lệnh sau từ bản clone. Thay
 `THU_MUC_LUOT` bằng đường dẫn thư mục phiên live hoặc lượt offline đã in ra:
@@ -175,14 +183,29 @@ IP, đồng bộ `HOME_NET`, `LAB_CLIENT`, `LAB_SERVER` trong `config/suricata.y
 địa chỉ nghe của dịch vụ trong `config/` và
 `target_ip` trong `tests/tests.csv` trước khi đưa thay đổi lên `main`.
 
-### 3. Chạy live
-
-Trên **Server**, xác định interface ở sau `dev` trong kết quả `ip route get`.
-Nếu thử HTTP, bật nginx bằng server block trong repo trước khi gửi request.
+### 3. Bật nginx và bind9 bằng config của dự án
 
 ```bash
-sudo install -m 0644 config/nginx.conf /etc/nginx/conf.d/ids-lab.conf
-sudo nginx -t && sudo systemctl reload nginx
+scripts/start_lab.sh   # kiểm tra config, chạy nginx và named từ config của repo
+scripts/stop_lab.sh
+```
+
+Script tự gọi `sudo`. Nó không sửa `/etc/nginx` hay `/etc/bind/named.conf`:
+
+- nginx chạy `nginx -c config/nginx.conf` thành unit tạm `ids-lab-nginx.service`.
+- bind9 chạy `named -c /etc/bind/ids-lab/named.conf` thành unit tạm
+  `ids-lab-bind9.service`. Script chép `config/bind/` vào `/etc/bind/ids-lab/`
+  vì AppArmor của named chỉ cho đọc config trong `/etc/bind`.
+- Trước khi chạy, script kiểm tra bằng `nginx -t`, `named-checkconf`,
+  `named-checkzone`. Nếu service mặc định `nginx` hoặc `bind9` đang chạy, script
+  tắt chúng để nhả cổng 80 và 53.
+
+### 4. Chạy live
+
+Trên **Server**, xác định interface ở sau `dev` trong kết quả `ip route get`.
+Nếu thử HTTP hoặc DNS, bật nginx và bind9 theo mục 3 trước khi gửi request.
+
+```bash
 ip -4 route get 10.10.10.10
 ```
 
@@ -228,7 +251,7 @@ kết thúc phiên trên **Server**:
 `alert.signature_id` có giá trị `1000001`. Lần `start` sau tạo tiến trình và
 thư mục mới. Xem lỗi bằng `sudo journalctl -u suricata-ids-lab.service -b`.
 
-### 4. Đọc lại PCAP offline
+### 5. Đọc lại PCAP offline
 
 Truyền một hoặc nhiều file PCAP đã có. Ví dụ, dùng file vừa bắt trong phiên live
 hoặc các file đã đưa vào `tests/pcaps/`.

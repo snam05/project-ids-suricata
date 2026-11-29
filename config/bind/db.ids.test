@@ -1,0 +1,12 @@
+; Zone ids.test của lab. Tăng serial mỗi lần sửa.
+$TTL 300
+@   IN SOA ns.ids.test. admin.ids.test. (
+        1       ; serial
+        3600    ; refresh
+        600     ; retry
+        86400   ; expire
+        300 )   ; negative TTL
+    IN NS  ns.ids.test.
+ns  IN A   10.10.10.20
+@   IN A   10.10.10.20
+www IN A   10.10.10.20
