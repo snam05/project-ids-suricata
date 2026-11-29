@@ -177,7 +177,7 @@ git show --no-patch "$(cat THU_MUC_LUOT/git-commit.txt)"
 
 Live và offline có thể chạy song song theo thứ tự bất kỳ sau khi nhả khóa.
 Dùng cùng bản clone để các lệnh chia sẻ khóa. Mỗi Server có tối đa một phiên
-live. Nếu cập nhật hoặc kiểm tra thất bại, script báo lỗi trước khi chạy engine
+live. Nếu kiểm tra config thất bại, script báo lỗi trước khi chạy engine
 cho lượt thử. Đưa thay đổi của nhóm lên `main` để Server nhận chúng. Nếu lab đổi
 IP, đồng bộ `HOME_NET`, `LAB_CLIENT`, `LAB_SERVER` trong `config/suricata.yaml`,
 địa chỉ nghe của dịch vụ trong `config/` và
@@ -258,7 +258,7 @@ hoặc các file đã đưa vào `tests/pcaps/`.
 
 ```bash
 ./scripts/run_offline.sh /duong/dan/toi/input.pcap
-./scripts/run_offline.sh tests/pcaps/T01.pcap tests/pcaps/T02.pcap
+./scripts/run_offline.sh tests/pcaps/T01_http.pcap tests/pcaps/T02_http.pcap
 ```
 
 Mỗi lần gọi script tạo một lượt `results/offline_<thời_gian>.<hậu_tố>/`. Script
@@ -397,9 +397,9 @@ tự có chúng.
 - **INVALID:** traffic/engine/capture lỗi, log hỏng hoặc thiếu bằng chứng; loại khỏi ma trận.
 
 Không alert chưa đủ kết luận ca âm PASS. Parser phải báo số dòng lỗi; lỗi parse,
-I/O hoặc encoding không được biến thành tập alert rỗng. Hiện parser giữ timestamp
-ở dạng chuỗi; kiểm tra thời gian/timezone/IP/phạm vi ca khi tích hợp còn TODO.
-Evaluator hiện nhận các cờ đã xác minh từ caller, chưa tự kiểm chứng PCAP/manifest.
+I/O hoặc encoding không được biến thành tập alert rỗng. Evaluator nhận các cờ đã
+xác minh từ caller; `src.main` tạo các cờ này từ `pcap_check` và `eve.json`
+(xem mục 6). Ở chế độ live, `main` gán alert cho ca theo cửa sổ thời gian và IP.
 
 TP/FP/TN/FN tính theo từng **cặp ca–SID** trong 4 SID. Expected có/observed có → TP;
 có/không → FN; không/có → FP; không/không → TN. Expected SID 1 nhưng thấy SID 2
@@ -412,16 +412,6 @@ Kết luận giới hạn trong dữ liệu lab.
 `results/`, `.env` thật, key/token, cấu hình `*.local.*`, log, VM/video lớn bị ignore.
 PCAP chuẩn được phép Git theo dõi: kiểm tra dữ liệu nhạy cảm và kích thước trước
 commit. Không đưa thông tin VPS thật lên repository public.
-
-## Việc còn lại và mốc hoàn thành
-
-Chạy thử `src.main` trên Server lab (offline rồi live) và sửa lỗi phát sinh; chạy đủ 3 lượt. Viết báo cáo,
-làm slide/video sau khi có dữ liệu. Dùng nhánh riêng, commit nhỏ, review trước merge;
-không sửa expected sau khi thấy kết quả.
-
-Năm 2026: bắt đầu 02/11; chốt tính năng 29/11; đủ số liệu và báo cáo đầy đủ 06/12;
-đóng băng code 10/12; hoàn tất nội bộ 13/12; kiểm tra/diễn tập 14–18/12;
-**hạn cuối 18/12**.
 
 ## Tham khảo chính thức
 
