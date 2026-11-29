@@ -53,6 +53,7 @@ project-ids-suricata/
 │   ├── nginx.conf          # Cấu hình web HTTP cổng 80 để nhận yêu cầu thử URI và User-Agent
 │   └── bind/               # Cấu hình bind9 (cổng 53): named.conf và zone db.ids.test
 ├── rules/local.rules       # Bốn luật mẫu phát hiện marker URI, User-Agent, DNS và SYN dồn dập
+├── main.py                 # Lối tắt: ./main.py --mode offline (gọi src/main.py)
 ├── scripts/run_live.sh     # Quản lý phiên Suricata live bằng systemd
 ├── scripts/run_offline.sh  # Chạy Suricata đọc từng PCAP và xuất EVE
 ├── scripts/lib/            # Khóa checkout, chuẩn bị lượt chạy và kiểm tra cấu hình chung
@@ -271,6 +272,8 @@ cáo, dùng `src.main` ở mục sau.
 `src.main` gọi `run_offline.sh` hoặc `run_live.sh`, đọc EVE, đánh giá PASS/FAIL/INVALID
 và tạo `results.csv`, `metrics.json`, `manifest.json`, `report.html`. Trước khi chạy,
 cập nhật code bằng `scripts/update_repo.sh`. Chạy từ thư mục gốc repo bằng tài khoản thường.
+
+Có thể gõ ngắn: `./main.py` thay cho `python3 -m src.main` (cùng tham số).
 
 **Xem trước (không chạy mạng):**
 
