@@ -1,8 +1,8 @@
 # IDS Suricata
 
-Đã có hai script chạy Suricata live/offline, 4 luật mẫu, 14 ca thử, parser EVE và
-logic đánh giá có unit test bằng mock. Tích hợp runner Python, sinh traffic, xác
-minh bằng chứng và xuất HTML còn **TODO**.
+Đã có hai script chạy Suricata live/offline, 4 luật mẫu, 14 ca thử, parser EVE,
+logic đánh giá, runner `src.main`, bộ kiểm tra PCAP và báo cáo HTML, có unit test
+bằng mock. Runner **chưa được chạy với Suricata thật**; phần live chưa thử trên lab.
 
 ## Luồng xử lý
 
@@ -39,9 +39,9 @@ stateDiagram-v2
 ```
 
 Suricata là công cụ phân tích mạng; Python xử lý log sau khi engine ghi xong.
-YAML và rules là cấu hình. `run_tests.py` điều phối lần chạy, đọc danh mục và
+YAML và rules là cấu hình. `main.py` điều phối lần chạy, đọc danh mục và
 truyền kỳ vọng/ngữ cảnh cho evaluator; `metrics.json` lưu bảng chỉ số đi kèm kết quả.
-Sơ đồ mô tả luồng mục tiêu; các bước còn TODO chưa vận hành tự động.
+Sơ đồ mô tả luồng mục tiêu; phần live chưa được thử trên Server lab.
 
 ## Cấu trúc tối giản
 
@@ -56,19 +56,20 @@ project-ids-suricata/
 ├── scripts/run_live.sh     # Cập nhật repo và quản lý phiên live bằng systemd
 ├── scripts/run_offline.sh  # Cập nhật repo, đọc từng PCAP và xuất EVE
 ├── scripts/lib/            # Khóa checkout, cập nhật Git và kiểm tra cấu hình chung
-├── scripts/traffic_gen.sh  # TODO: tạo yêu cầu HTTP, truy vấn DNS hoặc gói SYN theo từng ca thử
+├── scripts/traffic_gen.sh  # Sinh traffic cho một ca thử: HTTP (curl), DNS (dig) hoặc SYN; chạy trên Client
 ├── src/                    # Mã Python đọc danh mục, xử lý log, đánh giá và tạo báo cáo
 │   ├── __init__.py         # Đánh dấu src là package Python để các module import và chạy cùng nhau
-│   ├── run_tests.py        # Đọc/kiểm tra/liệt kê ca thử; TODO: điều phối live/offline và thu bằng chứng
+│   ├── main.py             # Điều phối bộ ca thử: chạy live/offline, đánh giá, ghi kết quả và báo cáo
+│   ├── pcap_check.py       # Đọc PCAP và kiểm tra traffic có đúng input_spec không (căn cứ traffic_valid)
 │   ├── eve_parser.py       # Đọc eve.json, trích SID/IP/thời gian, giữ danh sách alert và báo lỗi từng dòng
 │   ├── eval_metrics.py     # So sánh tập SID, xác định PASS/FAIL/INVALID và tính TP/FP/TN/FN, precision/recall
-│   └── make_report.py      # TODO: đọc bảng kết quả và chỉ số đã đánh giá để tạo report.html
+│   └── make_report.py      # Đọc bảng kết quả và chỉ số đã đánh giá để tạo report.html
 ├── tests/                  # Danh mục ca thử, dữ liệu đầu vào và kiểm thử logic Python
 │   ├── tests.csv           # Mô tả 14 ca: giao thức, IP/cổng đích, tham số tạo traffic và SID kỳ vọng
 │   ├── test_eve_parser.py  # Kiểm tra đọc alert, gộp SID trùng và báo lỗi log bằng dữ liệu giả
 │   ├── test_eval_metrics.py # Kiểm tra so sánh SID, loại INVALID và tính đúng các chỉ số đánh giá
 │   ├── fixtures/           # mock_eve.json và mock_results.csv: dữ liệu giả thử code, không phải số liệu lab
-│   └── pcaps/              # TODO: lưu T01.pcap … T14.pcap làm bộ đầu vào chuẩn để chạy offline
+│   └── pcaps/              # T01…T14_*.pcap và gen_pcaps.py: bộ đầu vào chuẩn để chạy offline
 └── results/                # Lưu PCAP/EVE/manifest và CSV/JSON/HTML theo từng lần chạy; không đưa Git
 ```
 
@@ -81,15 +82,15 @@ bảo vệ dữ liệu và xuống dòng; `.gitkeep` chỉ giữ hai thư mục 
 Từ thư mục gốc, cần Python >=3.10 và Bash; không cần cài thư viện Python ngoài:
 
 ```bash
-python3 -m src.run_tests --check
-python3 -m src.run_tests --list
+python3 -m src.main --check
+python3 -m src.main --list
 python3 -m unittest discover -s tests -v
 bash -n scripts/traffic_gen.sh
 ```
 
 `--check` kiểm tra hợp đồng CSV, không kiểm chứng traffic hay luật Suricata.
-`python3 -m src.run_tests --mode live` / `--mode offline`, thực thi traffic và
-xuất báo cáo hiện trả lỗi TODO (mã 2), không tạo kết quả thực nghiệm.
+Chạy bộ ca thử thật bằng `python3 -m src.main --mode offline|live`; xem mục
+"6. Chạy bộ ca thử bằng `src.main`".
 
 ## Triển khai lab
 
@@ -264,8 +265,75 @@ hoặc các file đã đưa vào `tests/pcaps/`.
 Mỗi lần gọi script tạo một lượt `results/offline_<thời_gian>.<hậu_tố>/`. Script
 sao chép PCAP thành `001/input.pcap`, `002/input.pcap` theo thứ tự đối số. Mỗi
 PCAP có một tiến trình Suricata riêng, ghi `eve.json` cạnh bản sao đó. Truyền
-PCAP đã ghi xong để bản sao chứa đầy đủ dữ liệu. Runner Python vẫn đang ở bước
-kiểm tra và liệt kê danh mục.
+PCAP đã ghi xong để bản sao chứa đầy đủ dữ liệu. Muốn chạy cả 14 ca và có báo
+cáo, dùng `src.main` ở mục sau.
+
+### 6. Chạy bộ ca thử bằng `src.main`
+
+`src.main` gọi `run_offline.sh` hoặc `run_live.sh`, đọc EVE, đánh giá PASS/FAIL/INVALID
+và tạo `results.csv`, `metrics.json`, `manifest.json`, `report.html`. Trước khi chạy,
+cập nhật code bằng `scripts/update_repo.sh`. Chạy từ thư mục gốc repo bằng tài khoản thường.
+
+**Xem trước (không chạy mạng):**
+
+```bash
+python3 -m src.main --check            # kiểm tra tests/tests.csv
+python3 -m src.main --list             # liệt kê 14 ca
+```
+
+**Offline** (cần Suricata; dùng `tests/pcaps/Tnn_*.pcap`, mỗi ca một engine mới):
+
+```bash
+python3 -m src.main --mode offline                    # cả 14 ca, 1 lượt
+python3 -m src.main --mode offline --runs 3           # 14 ca x 3 lượt = 42 lần thử
+python3 -m src.main --mode offline --tests T01,T05    # chỉ vài ca
+```
+
+**Live** (3 điều kiện: đã chạy `scripts/start_lab.sh`; `sudo` không cần mật khẩu cho
+`tcpdump`, `systemd-run`; Server SSH vào Client bằng khóa, không hỏi mật khẩu):
+
+```bash
+python3 -m src.main --mode live --iface TEN_CARD --client ubuntu@10.10.10.10
+python3 -m src.main --mode live --iface TEN_CARD --client ubuntu@10.10.10.10 \
+  --tests T01,T02,T03,T04,T05,T06,T13,T14 --gap 15
+```
+
+Chế độ live tự chạy `run_live.sh start`, rồi với mỗi ca: bật `tcpdump` trên Server,
+gửi `scripts/traffic_gen.sh` qua SSH để sinh traffic từ Client (Client không cần
+clone repo), dừng `tcpdump` và nghỉ `--gap` giây (mặc định 12, lớn hơn cửa sổ 10 giây
+của SID 1000004). Cuối cùng gọi `run_live.sh stop`, đọc EVE một lần và gán alert
+cho từng ca theo cửa sổ thời gian của ca đó. `--client local` chạy traffic ngay
+trên Server, chỉ để thử script, không phải kết quả lab.
+
+| Tham số | Ý nghĩa |
+| --- | --- |
+| `--tests T01,T05` | chỉ chạy các ca đã chọn (mặc định cả 14) |
+| `--runs N` | lặp N lượt, mỗi lượt có `run_id` riêng `<mode>_<giờ>_rN` |
+| `--out DIR` | thư mục kết quả (mặc định `results/suite_<mode>_<giờ>/`, không ghi đè) |
+| `--pcap-dir DIR` | thư mục PCAP cho offline (mặc định `tests/pcaps`) |
+| `--client-ip IP` | IP Client dùng để lọc alert và bắt gói (mặc định `10.10.10.10`) |
+| `--settle S` | live: giây chờ Suricata ghi alert sau mỗi ca (mặc định 3) |
+| `--skip-service-check` | live: bỏ kiểm tra nginx/bind9 của lab đã chạy |
+| `--no-report` | không tạo `report.html` |
+
+Mã thoát: `0` mọi ca PASS; `1` có ca FAIL hoặc INVALID; `2` lỗi chạy (thiếu công cụ,
+script thất bại, tham số sai). Kết quả nằm trong `results/suite_<mode>_<giờ>/`:
+
+```text
+results.csv  metrics.json  manifest.json  report.html     # tổng hợp
+r1/T01/{input.pcap,eve.json,manifest.json}                 # bằng chứng từng ca/lượt
+r1/run_offline.log  r1/git-commit.txt                      # offline
+live_eve.json  r1/T01/traffic.log                          # live
+```
+
+Cách một ca được xét (đều dựa trên bằng chứng, không dựa vào mã thoát):
+
+- `traffic_valid`: `pcap_check` đọc `input.pcap` và so với `input_spec`: số request
+  HTTP, URI, User-Agent, truy vấn DNS, đúng số gói SYN, số cổng và cửa sổ thời gian.
+- `engine_ok`: script Suricata thoát 0 và `eve.json` có sự kiện `stats` cuối phiên.
+- `evidence_complete`: có `input.pcap` không rỗng và đọc được `eve.json`.
+- Thiếu một điều kiện trên hoặc parser có lỗi → `INVALID`, không tính vào ma trận.
+- Đủ điều kiện: SID quan sát bằng SID kỳ vọng → `PASS`, khác → `FAIL`.
 
 ## Luật và 14 ca thử
 
@@ -314,13 +382,13 @@ run_id,test_id,expected_sids,observed_sids,traffic_valid,status,evidence_dir
 ```
 
 `traffic_valid` ghi `true`/`false`, parse tường minh. Không trùng run_id/test_id.
-Bằng chứng: `results/<mode>_<run_id>/<test_id>/{input.pcap,eve.json,manifest.json}`;
-mỗi run có thêm `results.csv`, `metrics.json`, `report.html`. Không ghi đè run cũ.
+Bằng chứng: `results/suite_<mode>_<giờ>/r<N>/<test_id>/{input.pcap,eve.json,manifest.json}`;
+mỗi lần chạy có thêm `results.csv`, `metrics.json`, `report.html`. Không ghi đè run cũ.
 PCAP chuẩn nằm ở `tests/pcaps/`; `input.pcap` là bản thực tế dùng trong lần chạy.
 Manifest dự kiến ghi mode/run/test, phiên bản, Git commit, hash cấu hình/luật/danh
 mục/PCAP, argv, thời gian có timezone, mã thoát, trạng thái đóng engine/capture/log,
 số lỗi parser và bằng chứng xác minh traffic. Runner gắn run_id/test_id; EVE không
-tự có chúng. Các bước xác minh/ghi file vẫn còn TODO.
+tự có chúng.
 
 - **PASS:** traffic, engine, log và bằng chứng hợp lệ; hai tập SID bằng nhau.
 - **FAIL:** lần chạy hợp lệ nhưng tập SID khác nhau, kể cả có SID ngoài nhóm.
@@ -345,8 +413,7 @@ commit. Không đưa thông tin VPS thật lên repository public.
 
 ## Việc còn lại và mốc hoàn thành
 
-Hoàn thiện runner/traffic generator, lock lab, manifest/xác minh bằng chứng,
-parser tích hợp và HTML; tạo PCAP thật rồi chạy đủ live/offline. Viết báo cáo,
+Chạy thử `src.main` trên Server lab (offline rồi live) và sửa lỗi phát sinh; chạy đủ 3 lượt. Viết báo cáo,
 làm slide/video sau khi có dữ liệu. Dùng nhánh riêng, commit nhỏ, review trước merge;
 không sửa expected sau khi thấy kết quả.
 

@@ -1,7 +1,7 @@
 """Kiểm tra logic tập SID; mock không được dùng làm kết quả lab."""
 import unittest
 from src.eval_metrics import evaluate_case, aggregate_metrics
-from src.run_tests import parse_sids
+from src.main import parse_sids
 
 
 def valid_case(expected, observed, **kwargs):

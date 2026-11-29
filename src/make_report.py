@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .eval_metrics import CaseResult, GROUP_SIDS, aggregate_metrics
 from .eve_parser import parse_eve
-from .run_tests import format_sids, parse_sids
+from .main import format_sids, parse_sids
 
 RESULT_FIELDS = (
     "run_id",
