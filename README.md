@@ -1,7 +1,7 @@
 # IDS Suricata
 
 Lab kiểm thử bộ luật Suricata (HTTP, DNS, SYN) giữa hai máy Client và Server. Công cụ
-chính là **`main.py`**: chạy bộ 14 ca thử bằng PCAP dựng sẵn (offline) hoặc theo dõi
+chính là **`main.py`**: chạy bộ ca thử trong tests.csv bằng PCAP dựng sẵn (offline) hoặc theo dõi
 Suricata nhận request thật từ Client (live), rồi đánh giá và xuất báo cáo.
 
 > Trạng thái: có unit test bằng dữ liệu giả. `main.py` **chưa được chạy với Suricata
@@ -15,7 +15,7 @@ không cần cài thư viện Python ngoài.
 ```bash
 scripts/update_repo.sh              # cập nhật code từ GitHub
 ./main.py --check                   # kiểm tra tests/tests.csv
-./main.py --mode offline            # chạy 14 ca bằng PCAP dựng sẵn
+./main.py --mode offline            # chạy mọi ca trong tests.csv bằng PCAP dựng sẵn
 ./main.py --mode live --iface eth1  # theo dõi Suricata nhận request từ Client
 ```
 
@@ -39,8 +39,8 @@ chạy và **tắt** khi xong (xem mục "nginx và bind9 tự động"), nên k
 ### Xem trước (không cần Suricata, không dùng mạng)
 
 ```bash
-./main.py --check     # kiểm tra tests/tests.csv: header, SID, IP, cổng, input_spec, đủ T01–T14
-./main.py --list      # in 14 ca: mã, giao thức, SID kỳ vọng, mô tả
+./main.py --check     # kiểm tra tests/tests.csv: header, SID, IP, cổng, input_spec, SID có trong rule-files, test_id không trùng
+./main.py --list      # in các ca: mã, giao thức, SID kỳ vọng, mô tả
 ```
 
 `--check` chỉ kiểm tra cấu trúc dữ liệu, không kiểm chứng traffic hay luật Suricata.
@@ -48,7 +48,7 @@ chạy và **tắt** khi xong (xem mục "nginx và bind9 tự động"), nên k
 ### Offline: chạy bộ ca bằng PCAP dựng sẵn
 
 ```bash
-./main.py --mode offline                    # cả 14 ca, 1 lượt
+./main.py --mode offline                    # mọi ca, 1 lượt
 ./main.py --mode offline --runs 3           # 14 ca x 3 lượt = 42 lần thử
 ./main.py --mode offline --tests T01,T05    # chỉ vài ca
 ./main.py --mode offline --no-report        # không tạo report.html

@@ -1,10 +1,10 @@
-"""Điều phối bộ ca thử T01–T14 của lab Suricata (offline hoặc live).
+"""Điều phối bộ ca thử trong tests.csv của lab Suricata (offline hoặc live).
 
   python3 -m src.main --check | --list
-  python3 -m src.main --mode offline [--tests T01,T05] [--runs N]   # bộ ca T01–T14
+  python3 -m src.main --mode offline [--tests T01,T05] [--runs N]   # mọi ca trong tests.csv
   python3 -m src.main --mode live --iface IFACE   # Client tự gửi curl/dig, Server thống kê
 
-Offline (bộ ca T01–T14): chạy PCAP dựng sẵn qua scripts/run_offline.sh, kiểm tra PCAP
+Offline (mọi ca trong tests.csv; SID hợp lệ lấy từ rule-files của config/suricata.yaml): chạy PCAP dựng sẵn qua scripts/run_offline.sh, kiểm tra PCAP
 có đúng ca thử (pcap_check), đọc eve.json (eve_parser), đánh giá (eval_metrics) rồi ghi
 results.csv, metrics.json, manifest.json và report.html vào results/suite_offline_<giờ>/.
 INVALID nghĩa là bằng chứng không đủ tin cậy, khác FAIL (luật phát hiện sai).
@@ -20,6 +20,7 @@ import csv
 import hashlib
 import ipaddress
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .eval_metrics import GROUP_SIDS, CaseResult, aggregate_metrics, evaluate_case
+from .eval_metrics import CaseResult, aggregate_metrics, configured_sids, evaluate_case
 from .eve_parser import ParseResult, parse_eve
 from .pcap_check import verify_traffic
 
@@ -67,7 +68,7 @@ class TestCase:
 
 
 def load_catalog(path: Path) -> list[TestCase]:
-    cases = []
+    cases, known_sids = [], configured_sids()
     with path.open(encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream)
         if reader.fieldnames != list(TEST_FIELDS):
@@ -76,8 +77,11 @@ def load_catalog(path: Path) -> list[TestCase]:
             if None in row or any(v is None for v in row.values()):
                 raise ValueError("Dòng CSV thừa/thiếu cột")
             expected = parse_sids(row["expected_sids"])
-            if not expected <= GROUP_SIDS:
-                raise ValueError("Expected SID ngoài 4 SID của nhóm")
+            if not expected <= known_sids:
+                raise ValueError(f"{row['test_id']}: expected SID không có trong rule-files: "
+                                 f"{format_sids(expected - known_sids)}")
+            if not re.fullmatch(r"[A-Za-z0-9]+", row["test_id"]):
+                raise ValueError(f"test_id không hợp lệ: {row['test_id']!r}")
             ipaddress.IPv4Address(row["target_ip"])
             port = int(row["target_port"])
             if not 1 <= port <= 65535:
@@ -93,8 +97,9 @@ def load_catalog(path: Path) -> list[TestCase]:
                 row["test_id"], row["description"], row["protocol"],
                 row["target_ip"], port, spec, expected,
             ))
-    if [c.test_id for c in cases] != [f"T{i:02}" for i in range(1, 15)]:
-        raise ValueError("Cần đúng T01–T14 theo thứ tự, không trùng hoặc thiếu")
+    ids = [c.test_id for c in cases]
+    if not cases or len(set(ids)) != len(ids):
+        raise ValueError("tests.csv phải có ít nhất một ca và test_id không được trùng")
     return cases
 
 
@@ -138,7 +143,7 @@ def select_cases(cases: list[TestCase], spec: str | None) -> list[TestCase]:
     known = {c.test_id: c for c in cases}
     unknown = [t for t in wanted if t not in known]
     if unknown or not wanted or len(set(wanted)) != len(wanted):
-        raise ValueError(f"--tests không hợp lệ (T01–T14, không trùng): {spec!r}")
+        raise ValueError(f"--tests không hợp lệ (phải có trong tests.csv, không trùng): {spec!r}")
     return [known[t] for t in wanted]
 
 
@@ -358,14 +363,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--catalog", type=Path, default=ROOT / "tests/tests.csv")
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--list", action="store_true", help="Liệt kê 14 ca; không chạy mạng")
+    action.add_argument("--list", action="store_true", help="Liệt kê các ca trong tests.csv; không chạy mạng")
     action.add_argument("--check", action="store_true", help="Kiểm tra hợp đồng CSV")
     action.add_argument("--mode", choices=["offline", "live"],
-                        help="offline: chạy bộ ca T01–T14 bằng PCAP dựng sẵn. live: Suricata nhận request từ Client")
-    parser.add_argument("--tests", help="offline: danh sách ca, ví dụ T01,T05 (mặc định: cả 14 ca)")
+                        help="offline: chạy các ca trong tests.csv bằng PCAP dựng sẵn. live: Suricata nhận request từ Client")
+    parser.add_argument("--tests", help="offline: danh sách ca, ví dụ T01,T05 (mặc định: mọi ca trong tests.csv)")
     parser.add_argument("--runs", type=int, default=1, help="offline: số lượt lặp lại (mặc định 1)")
     parser.add_argument("--out", type=Path, help="offline: thư mục kết quả (mặc định results/suite_offline_<giờ>)")
-    parser.add_argument("--pcap-dir", type=Path, default=ROOT / "tests/pcaps", help="offline: thư mục PCAP Tnn_*.pcap")
+    parser.add_argument("--pcap-dir", type=Path, default=ROOT / "tests/pcaps", help="offline: thư mục PCAP <test_id>_*.pcap")
     parser.add_argument("--client-ip", default="10.10.10.10", help="offline: IP Client dùng để lọc alert")
     parser.add_argument("--iface", help="live: interface của Server")
     parser.add_argument("--refresh", type=float, default=2.0, help="live: giây giữa các lần in alert mới (mặc định 2)")
@@ -397,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{case.test_id} | {case.protocol:7} | {format_sids(case.expected_sids) or '(không SID)'} | {case.description}")
         return 0
     if args.check:
-        print(f"OK: {len(cases)} ca thử đúng hợp đồng CSV (chưa kiểm tra traffic).")
+        print(f"OK: {len(cases)} ca thử hợp lệ theo hợp đồng CSV và SID trong rule-files (chưa kiểm tra traffic).")
         return 0
 
     stamp = datetime.now(VN_TZ).strftime("%Y%m%dT%H%M%S%z")

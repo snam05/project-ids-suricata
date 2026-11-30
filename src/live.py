@@ -1,6 +1,6 @@
 """Chế độ live: chạy Suricata trên Server, Client tự gửi request bằng curl/dig/nmap...
 
-Live không dùng bộ ca T01–T14 (bộ ca chỉ dành cho offline). Server bật Suricata bằng
+Live không dùng tests.csv (chỉ dành cho offline). Server bật Suricata bằng
 run_live.sh, in alert mới ra terminal theo thời gian thực; khi bấm Ctrl+C thì dừng
 phiên, đọc eve.json và in thống kê (số alert theo SID, theo cặp IP, mốc thời gian).
 """
