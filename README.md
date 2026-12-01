@@ -1,10 +1,244 @@
 # IDS Suricata
 
-Đã có hai script chạy Suricata live/offline, 4 luật mẫu, 14 ca thử, parser EVE và
-logic đánh giá có unit test bằng mock. Tích hợp runner Python, sinh traffic, xác
-minh bằng chứng và xuất HTML còn **TODO**.
+Lab kiểm thử bộ luật Suricata (HTTP, DNS, SYN) giữa hai máy Client và Server. Công cụ
+chính là **`main.py`**: chạy bộ ca thử trong tests.csv bằng PCAP dựng sẵn (offline) hoặc theo dõi
+Suricata nhận request thật từ Client (live), rồi đánh giá và xuất báo cáo.
 
-## Luồng xử lý
+> Trạng thái: có unit test bằng dữ liệu giả. `main.py` **chưa được chạy với Suricata
+> thật** và chưa thử trên Server lab; kết quả đầu tiên cần được kiểm tra thủ công.
+
+## Bắt đầu nhanh
+
+Chạy từ thư mục gốc repo, bằng tài khoản thường (không dùng `root`). Cần Python >= 3.10;
+không cần cài thư viện Python ngoài.
+
+```bash
+scripts/update_repo.sh              # cập nhật code từ GitHub
+./main.py --check                   # kiểm tra tests/tests.csv
+./main.py --mode offline            # chạy mọi ca trong tests.csv bằng PCAP dựng sẵn
+./main.py --mode live --iface eth1  # theo dõi Suricata nhận request từ Client
+```
+
+`./main.py` tương đương `python3 -m src.main`. Không chạy `python3 src/main.py` (lỗi
+import) và không chạy từ thư mục khác (lỗi `No module named 'src'`).
+
+| | `--mode offline` | `--mode live` |
+| --- | --- | --- |
+| Mục đích | kiểm tra lab và luật có đúng không | quan sát Suricata nhận request thật |
+| Traffic | PCAP dựng sẵn `tests/pcaps/Tnn_*.pcap` | Client tự gõ `curl`, `dig`, `nmap`... |
+| Bộ ca T01–T14 (`tests.csv`) | có: so SID kỳ vọng, ra PASS/FAIL/INVALID | không dùng |
+| Kết quả | `results.csv`, `metrics.json`, `report.html` | alert theo thời gian thực, bảng thống kê khi dừng |
+| Cần Client | không | có |
+
+`main.py` tự quản lý nginx và bind9 của lab ở cả hai chế độ: kiểm tra, **bật** trước khi
+chạy và **tắt** khi xong (xem mục "nginx và bind9 tự động"), nên không cần chạy
+`start_lab.sh` trước.
+
+## Cách dùng `main.py`
+
+### Xem trước (không cần Suricata, không dùng mạng)
+
+```bash
+./main.py --check     # kiểm tra tests/tests.csv: header, SID, IP, cổng, input_spec, SID có trong rule-files, test_id không trùng
+./main.py --list      # in các ca: mã, giao thức, SID kỳ vọng, mô tả
+```
+
+`--check` chỉ kiểm tra cấu trúc dữ liệu, không kiểm chứng traffic hay luật Suricata.
+
+### Offline: chạy bộ ca bằng PCAP dựng sẵn
+
+```bash
+./main.py --mode offline                    # mọi ca, 1 lượt
+./main.py --mode offline --runs 3           # 14 ca x 3 lượt = 42 lần thử
+./main.py --mode offline --tests T01,T05    # chỉ vài ca
+./main.py --mode offline --no-report        # không tạo report.html
+```
+
+Cần Suricata trên máy (`suricata -V`). `main.py` làm lần lượt:
+
+1. Kiểm tra và bật nginx, bind9 của lab (bỏ qua nếu đã chạy sẵn).
+2. Đọc `tests/tests.csv`, chọn ca theo `--tests`.
+3. Tìm đúng một file `tests/pcaps/<Tnn>_*.pcap` cho mỗi ca, rồi gọi
+   `scripts/run_offline.sh`. Script chạy một tiến trình Suricata riêng cho từng PCAP
+   bằng config và rules lấy từ commit `HEAD`, ghi `eve.json` cho từng ca.
+4. Chép bằng chứng từng ca vào `results/suite_offline_<giờ>/r<N>/<Tnn>/`.
+5. Với mỗi ca, xét như bảng dưới, rồi tổng hợp `results.csv`, `metrics.json`,
+   `manifest.json` và `report.html`.
+6. Tắt nginx và bind9 nếu chính `main.py` đã bật chúng.
+
+Một ca được xét bằng bằng chứng, không dựa vào mã thoát của lệnh:
+
+| Điều kiện | Cách kiểm tra |
+| --- | --- |
+| `traffic_valid` | `pcap_check` đọc `input.pcap`, so với `input_spec`: số request HTTP, URI, User-Agent, truy vấn DNS, đúng số gói SYN, số cổng, cửa sổ thời gian |
+| `engine_ok` | `run_offline.sh` thoát 0 và `eve.json` có sự kiện `stats` cuối phiên |
+| `evidence_complete` | có `input.pcap` không rỗng và đọc được `eve.json` |
+
+Thiếu một điều kiện, hoặc parser có dòng lỗi → **INVALID** (loại khỏi ma trận).
+Đủ điều kiện thì SID quan sát bằng SID kỳ vọng → **PASS**, khác → **FAIL**.
+
+Kết quả trong `results/suite_offline_<giờ>/` (không ghi đè lần trước):
+
+```text
+results.csv  metrics.json  manifest.json  report.html    # tổng hợp
+r1/T01/{input.pcap,eve.json,manifest.json}                # bằng chứng từng ca và lượt
+r1/run_offline.log  r1/git-commit.txt                     # log script và commit đã chạy
+```
+
+Mở `report.html` để xem bảng PASS/FAIL/INVALID và precision/recall. Mã thoát: `0` mọi
+ca PASS; `1` có ca FAIL hoặc INVALID; `2` lỗi chạy (thiếu công cụ, script thất bại,
+tham số sai).
+
+### Live: Client tự gửi request, Server thống kê
+
+Live không dùng bộ ca. `main.py` tự bật nginx và bind9 của lab trước khi chạy và tắt khi
+bạn dừng phiên bằng `Ctrl+C`.
+
+```bash
+# Server: tìm interface (chữ sau "dev"), rồi bật Suricata và theo dõi alert
+ip -4 route get 10.10.10.10
+./main.py --mode live --iface TEN_CARD
+
+# Client: tự gửi request bất kỳ
+curl --noproxy '*' http://10.10.10.20/ids-demo-check
+curl -A IDS-LAB-TEST http://10.10.10.20/
+dig @10.10.10.20 alert.ids.test
+```
+
+`main.py` bật nginx và bind9, gọi `scripts/run_live.sh start` (Suricata chạy nền bằng
+systemd, script tự gọi `sudo`) rồi in từng alert ngay khi Suricata ghi:
+
+```text
+[10:15:02.331] SID 1000001 | 10.10.10.10 -> 10.10.10.20:80 | IDS LAB exact HTTP URI marker
+```
+
+Bấm `Ctrl+C` trên Server để dừng Suricata. `main.py` đọc `eve.json` và in bảng thống kê:
+tổng alert, số alert theo SID, theo cặp IP, mốc thời gian đầu và cuối, số sự kiện EVE,
+số dòng lỗi. Bảng này cũng được lưu thành `live_summary.json` cạnh `eve.json` trong
+`results/live_<giờ>.<hậu_tố>/`. Live không có SID kỳ vọng nên không có PASS/FAIL hay
+TP/FP. Mã thoát `0` khi dừng sạch.
+
+### nginx và bind9 tự động
+
+Trước khi chạy offline hoặc live, `main.py` kiểm tra hai unit `ids-lab-nginx.service` và
+`ids-lab-bind9.service`:
+
+| Tình huống | Hành vi |
+| --- | --- |
+| Cả hai đang chạy | giữ nguyên, **không** tắt khi xong |
+| Chưa chạy | gọi `scripts/start_lab.sh` (dùng config trong `config/`), xong thì gọi `scripts/stop_lab.sh` |
+| `start_lab.sh` lỗi | dừng với mã `2` trước khi chạy Suricata |
+| Lỗi hoặc `Ctrl+C` giữa chừng | vẫn tắt nếu `main.py` là bên đã bật |
+
+`start_lab.sh` và `stop_lab.sh` tự gọi `sudo`, có thể hỏi mật khẩu. `--no-lab` bỏ qua hoàn
+toàn việc này (tự quản lý bằng script); `--keep-lab` vẫn bật nhưng để nginx và bind9 chạy
+sau khi xong. Service nginx và bind9 mặc định bị tắt khi bật lab và không tự bật lại.
+
+### Tham số
+
+| Tham số | Dùng ở | Ý nghĩa |
+| --- | --- | --- |
+| `--check` / `--list` | - | kiểm tra / liệt kê danh mục, không chạy mạng |
+| `--mode offline\|live` | - | chọn chế độ chạy |
+| `--tests T01,T05` | offline | chọn ca (mặc định cả 14) |
+| `--runs N` | offline | lặp N lượt, mỗi lượt có `run_id` riêng `offline_<giờ>_rN` |
+| `--out DIR` | offline | thư mục kết quả (mặc định `results/suite_offline_<giờ>/`, không ghi đè) |
+| `--pcap-dir DIR` | offline | thư mục PCAP (mặc định `tests/pcaps`) |
+| `--client-ip IP` | offline | IP Client dùng để lọc alert (mặc định `10.10.10.10`) |
+| `--no-report` | offline | không tạo `report.html` |
+| `--iface IFACE` | live | interface Server bắt gói (bắt buộc) |
+| `--refresh S` | live | giây giữa các lần in alert mới (mặc định 2) |
+| `--no-lab` | offline, live | không tự bật/tắt nginx và bind9 |
+| `--keep-lab` | offline, live | tự bật nginx/bind9 nhưng không tắt khi xong |
+| `--catalog FILE` | tất cả | dùng `tests.csv` khác (mặc định `tests/tests.csv`) |
+
+`--tests` và `--runs` với `--mode live` bị từ chối vì live không chạy bộ ca.
+
+### Lỗi thường gặp
+
+| Thông báo | Cách xử lý |
+| --- | --- |
+| `No module named 'src'` | chạy từ thư mục gốc repo, dùng `./main.py` hoặc `python3 -m src.main` |
+| `Cần cài Suricata trên Server` | cài Suricata 8.0.3 và kiểm tra `suricata -V` |
+| `Không bật được nginx/bind9 của lab` | xem thông báo của `start_lab.sh` ngay phía trên (thiếu gói, config lỗi, cổng 80/53 bị chiếm); chạy `scripts/start_lab.sh` riêng để xem chi tiết |
+| `Service Suricata mặc định đang chạy` | `sudo systemctl disable --now suricata` |
+| `Đang có phiên live` | `./scripts/run_live.sh stop`, rồi chạy lại |
+| `Thư mục kết quả đã tồn tại` | đổi `--out` hoặc bỏ tham số này |
+| `Cần đúng một PCAP Tnn_*.pcap` | kiểm tra `--pcap-dir`, mỗi ca đúng một file |
+| ca bị INVALID | xem `r1/Tnn/manifest.json`: `traffic_check`, `engine_stats_seen`, `parser_errors` |
+
+## Chuẩn bị lab
+
+Server lab dùng **Suricata 8.0.3 RELEASE**. Hai máy Ubuntu Server 24.04 LTS (VirtualBox),
+mỗi máy có một adapter NAT (cài gói, kéo repo) và một adapter Internal Network `ids-lab`
+để thử. Gán IP lab cho adapter Internal Network, để default gateway ở adapter NAT.
+
+| Máy | IP lab | Vai trò |
+| --- | --- | --- |
+| Client | `10.10.10.10/24` | Gửi lưu lượng thử |
+| Server | `10.10.10.20/24` | Chạy nginx, bind9 và Suricata, lưu PCAP và EVE |
+
+**Server**: cài gói và dừng service Suricata mặc định để mỗi lượt dùng tiến trình riêng.
+Nếu chưa có Suricata, xem [hướng dẫn cài của OISF](https://docs.suricata.io/en/suricata-8.0.3/install/ubuntu.html).
+
+```bash
+sudo apt update
+sudo apt install -y git nginx bind9 python3 tcpdump
+suricata -V
+sudo systemctl disable --now suricata
+git clone https://github.com/snam05/project-ids-suricata.git
+cd project-ids-suricata && git switch main
+```
+
+**Client**: cài `curl` và `dnsutils` (có `dig`); cho phép truy cập TCP/80 và UDP/53 của
+Server (và TCP 8000–8019 nếu thử SYN) qua mạng lab.
+
+### Script hỗ trợ
+
+`main.py` gọi các script này; bạn cũng có thể chạy riêng. Script chỉ dựng môi trường và
+chạy Suricata, việc chọn ca và đánh giá nằm ở `main.py`.
+
+| Script | Việc làm |
+| --- | --- |
+| `scripts/update_repo.sh` | `git pull --ff-only origin main` và in commit hiện tại; `check` chỉ kiểm tra clone sạch, đúng `main`, khớp `origin/main` |
+| `scripts/start_lab.sh` / `stop_lab.sh` | bật/tắt nginx và bind9 bằng config trong `config/` (tự gọi `sudo`) |
+| `scripts/run_offline.sh PCAP...` | chạy Suricata đọc từng PCAP, ghi `eve.json` |
+| `scripts/run_live.sh start IFACE\|stop\|status` | quản lý phiên Suricata live bằng unit tạm `suricata-ids-lab.service` |
+
+`start_lab.sh` không sửa `/etc/nginx` hay `/etc/bind/named.conf`: nginx chạy
+`nginx -c config/nginx.conf` (unit `ids-lab-nginx.service`); bind9 chạy
+`named -c /etc/bind/ids-lab/named.conf` (unit `ids-lab-bind9.service`), script chép
+`config/bind/` vào `/etc/bind/ids-lab/` vì AppArmor của named chỉ cho đọc trong
+`/etc/bind`. Script kiểm tra bằng `nginx -t`, `named-checkconf`, `named-checkzone` và tắt
+service mặc định đang giữ cổng 80/53.
+
+`run_offline.sh` và `run_live.sh` không tự cập nhật git; chúng lấy `config/suricata.yaml`
+và `rules/` từ commit `HEAD` bằng `git archive`, ghi `git-commit.txt`, kiểm tra bằng
+`suricata -T --init-errors-fatal` rồi mới chạy engine. Hai script dùng chung một khóa
+checkout, mỗi Server có tối đa một phiên live. Tra lại commit của một kết quả cũ:
+
+```bash
+git show --no-patch "$(cat THU_MUC_LUOT/git-commit.txt)"
+```
+
+Nếu lab đổi IP, đồng bộ `HOME_NET`, `LAB_CLIENT`, `LAB_SERVER` trong
+`config/suricata.yaml`, địa chỉ nghe trong `config/` và `target_ip` trong
+`tests/tests.csv` trước khi đưa lên `main`.
+
+### Chạy live thủ công bằng script (không qua `main.py`)
+
+```bash
+./scripts/run_live.sh start TEN_CARD    # bật Suricata nền, in đường dẫn EVE
+./scripts/run_live.sh status
+./scripts/run_live.sh stop              # SIGINT, đợi engine đóng file, in đường dẫn eve.json
+```
+
+Muốn thu PCAP cho offline, mở terminal khác trên Server sau khi `start` và chạy
+`sudo tcpdump -i TEN_CARD -Z "$(id -un)" -s 0 -w THU_MUC_PHIEN/input.pcap 'host 10.10.10.10 and tcp port 80'`,
+bấm `Ctrl+C` để đóng PCAP trước khi `stop`. Xem lỗi bằng
+`sudo journalctl -u suricata-ids-lab.service -b`.
+
+## Luồng xử lý (offline)
 
 ```mermaid
 stateDiagram-v2
@@ -38,243 +272,16 @@ stateDiagram-v2
     Report --> [*]: Xuất report.html
 ```
 
-Suricata là công cụ phân tích mạng; Python xử lý log sau khi engine ghi xong.
-YAML và rules là cấu hình. `run_tests.py` điều phối lần chạy, đọc danh mục và
-truyền kỳ vọng/ngữ cảnh cho evaluator; `metrics.json` lưu bảng chỉ số đi kèm kết quả.
-Sơ đồ mô tả luồng mục tiêu; các bước còn TODO chưa vận hành tự động.
-
-## Cấu trúc tối giản
-
-```text
-project-ids-suricata/
-├── README.md               # Hướng dẫn mục tiêu, luồng xử lý, cách kiểm tra và dữ liệu của dự án
-├── config/                 # Cấu hình mẫu cho Suricata và các dịch vụ nhận lưu lượng kiểm thử
-│   ├── suricata.yaml       # Cấu hình chính của lab: IP, bộ luật và các loại sự kiện EVE
-│   ├── nginx.conf          # Cấu hình web HTTP cổng 80 để nhận yêu cầu thử URI và User-Agent
-│   └── bind/               # Cấu hình bind9 (cổng 53): named.conf và zone db.ids.test
-├── rules/local.rules       # Bốn luật mẫu phát hiện marker URI, User-Agent, DNS và SYN dồn dập
-├── scripts/run_live.sh     # Cập nhật repo và quản lý phiên live bằng systemd
-├── scripts/run_offline.sh  # Cập nhật repo, đọc từng PCAP và xuất EVE
-├── scripts/lib/            # Khóa checkout, cập nhật Git và kiểm tra cấu hình chung
-├── scripts/traffic_gen.sh  # TODO: tạo yêu cầu HTTP, truy vấn DNS hoặc gói SYN theo từng ca thử
-├── src/                    # Mã Python đọc danh mục, xử lý log, đánh giá và tạo báo cáo
-│   ├── __init__.py         # Đánh dấu src là package Python để các module import và chạy cùng nhau
-│   ├── run_tests.py        # Đọc/kiểm tra/liệt kê ca thử; TODO: điều phối live/offline và thu bằng chứng
-│   ├── eve_parser.py       # Đọc eve.json, trích SID/IP/thời gian, giữ danh sách alert và báo lỗi từng dòng
-│   ├── eval_metrics.py     # So sánh tập SID, xác định PASS/FAIL/INVALID và tính TP/FP/TN/FN, precision/recall
-│   └── make_report.py      # TODO: đọc bảng kết quả và chỉ số đã đánh giá để tạo report.html
-├── tests/                  # Danh mục ca thử, dữ liệu đầu vào và kiểm thử logic Python
-│   ├── tests.csv           # Mô tả 14 ca: giao thức, IP/cổng đích, tham số tạo traffic và SID kỳ vọng
-│   ├── test_eve_parser.py  # Kiểm tra đọc alert, gộp SID trùng và báo lỗi log bằng dữ liệu giả
-│   ├── test_eval_metrics.py # Kiểm tra so sánh SID, loại INVALID và tính đúng các chỉ số đánh giá
-│   ├── fixtures/           # mock_eve.json và mock_results.csv: dữ liệu giả thử code, không phải số liệu lab
-│   └── pcaps/              # TODO: lưu T01.pcap … T14.pcap làm bộ đầu vào chuẩn để chạy offline
-└── results/                # Lưu PCAP/EVE/manifest và CSV/JSON/HTML theo từng lần chạy; không đưa Git
-```
-
-Hướng dẫn chung nằm trong README này. Báo cáo, slide và video bổ sung khi có
-sản phẩm thật; không tạo sẵn file giả. `.gitignore` và `.gitattributes` giữ quy tắc
-bảo vệ dữ liệu và xuống dòng; `.gitkeep` chỉ giữ hai thư mục chưa có dữ liệu.
-
-## Kiểm tra bộ khung
-
-Từ thư mục gốc, cần Python >=3.10 và Bash; không cần cài thư viện Python ngoài:
-
-```bash
-python3 -m src.run_tests --check
-python3 -m src.run_tests --list
-python3 -m unittest discover -s tests -v
-bash -n scripts/traffic_gen.sh
-```
-
-`--check` kiểm tra hợp đồng CSV, không kiểm chứng traffic hay luật Suricata.
-`python3 -m src.run_tests --mode live` / `--mode offline`, thực thi traffic và
-xuất báo cáo hiện trả lỗi TODO (mã 2), không tạo kết quả thực nghiệm.
-
-## Triển khai lab
-
-Server lab hiện dùng **Suricata 8.0.3 RELEASE**. Mỗi lượt dùng bản sao
-`config/suricata.yaml` và `rules/` lấy từ commit `HEAD` hiện tại. Bản sao và mã
-commit (`git-commit.txt`) nằm trong thư mục kết quả của lượt đó.
-
-Tên thư mục kết quả dùng giờ Việt Nam (UTC+7), có hậu tố `+0700` trong phần
-thời gian. Ví dụ `results/live_20261113T171500+0700.A1b2C3/` là phiên tạo lúc
-17:15 ngày 13/11/2026. Thư mục offline dùng cùng định dạng với tiền tố `offline_`.
-
-### 1. Chuẩn bị hai máy
-
-| Máy | IP lab | Vai trò |
-| --- | --- | --- |
-| Client | `10.10.10.10/24` | Gửi lưu lượng thử |
-| Server | `10.10.10.20/24` | Chạy nginx, bind9 và Suricata, lưu PCAP và EVE |
-
-Trên hai VM Ubuntu Server 24.04 LTS trong VirtualBox, dùng một adapter NAT để
-cài gói và kéo repo, cùng một adapter Internal Network tên `ids-lab` để thử.
-Gán IP ở bảng trên cho adapter Internal Network và để default gateway trên
-adapter NAT.
-
-Trên **Server**, cài các gói phụ trợ, kiểm tra phiên bản Suricata và dừng service
-mặc định để mỗi lượt thử dùng một tiến trình riêng. Nếu VM mới chưa có Suricata,
-xem [hướng dẫn cài trên Ubuntu của OISF](https://docs.suricata.io/en/suricata-8.0.3/install/ubuntu.html)
-và kiểm tra phiên bản thực tế trước khi thu số liệu.
-
-```bash
-sudo apt update
-sudo apt install -y git nginx bind9 python3 tcpdump
-suricata -V
-sudo systemctl disable --now suricata
-```
-
-Trên **Client**, cài `curl` bằng `sudo apt install -y curl`. Cho phép Client truy
-cập TCP/80 của Server qua mạng lab. Khi mở rộng sang ca DNS hoặc SYN, cấu hình
-firewall riêng cho các cổng tương ứng trong danh mục ca thử.
-
-### 2. Clone repo trên Server
-
-Clone bằng tài khoản thường. Dùng một bản clone triển khai sạch trên nhánh `main`
-để có thể cập nhật trực tiếp từ `origin/main`. Nếu đã clone, vào thư mục có sẵn.
-
-```bash
-git clone https://github.com/snam05/project-ids-suricata.git
-cd project-ids-suricata
-git switch main
-git pull --ff-only origin main
-```
-
-Cập nhật và kiểm tra phiên bản commit dùng script riêng, chạy trước khi thử:
-
-```bash
-scripts/update_repo.sh          # git pull --ff-only origin main, in commit hiện tại
-scripts/update_repo.sh check    # chỉ kiểm tra clone sạch, đúng main, khớp origin/main
-```
-
-Dòng in ra gồm mã đầy đủ, thời điểm commit, tác giả và tiêu đề commit. Ví dụ:
-
-```text
-[commit] 0123456789abcdef0123456789abcdef01234567 | 2026-11-13T17:00:00+07:00 | Lan Nguyen | Update lab rules
-```
-
-Dịch vụ nền và Suricata được tách riêng:
-
-- `scripts/start_lab.sh` / `scripts/stop_lab.sh` bật/tắt `nginx` và `bind9` bằng
-  config trong `config/`, không dùng config mặc định.
-- Suricata chạy riêng bằng `scripts/run_offline.sh` hoặc `scripts/run_live.sh`.
-  Hai lệnh này không tự cập nhật git; chúng dùng commit `HEAD` hiện tại của bản
-  clone. Mỗi lần chạy:
-
-1. Lấy khóa của bản clone. Nếu một lượt khác đang chuẩn bị đầu vào, lệnh đợi.
-2. Lưu mã commit `HEAD`, sao chép config và rules từ commit đó vào thư mục lượt,
-   rồi sao chép các PCAP đầu vào nếu chạy offline. Sau đó nhả khóa.
-3. Kiểm tra config và rules của lượt bằng `suricata -T --init-errors-fatal`.
-   Khi kiểm tra thành công, mở phiên live hoặc xử lý lần lượt từng PCAP.
-
-Nếu cần tra lại thông tin từ kết quả cũ, chạy lệnh sau từ bản clone. Thay
-`THU_MUC_LUOT` bằng đường dẫn thư mục phiên live hoặc lượt offline đã in ra:
-
-```bash
-git show --no-patch "$(cat THU_MUC_LUOT/git-commit.txt)"
-```
-
-Live và offline có thể chạy song song theo thứ tự bất kỳ sau khi nhả khóa.
-Dùng cùng bản clone để các lệnh chia sẻ khóa. Mỗi Server có tối đa một phiên
-live. Nếu cập nhật hoặc kiểm tra thất bại, script báo lỗi trước khi chạy engine
-cho lượt thử. Đưa thay đổi của nhóm lên `main` để Server nhận chúng. Nếu lab đổi
-IP, đồng bộ `HOME_NET`, `LAB_CLIENT`, `LAB_SERVER` trong `config/suricata.yaml`,
-địa chỉ nghe của dịch vụ trong `config/` và
-`target_ip` trong `tests/tests.csv` trước khi đưa thay đổi lên `main`.
-
-### 3. Bật nginx và bind9 bằng config của dự án
-
-```bash
-scripts/start_lab.sh   # kiểm tra config, chạy nginx và named từ config của repo
-scripts/stop_lab.sh
-```
-
-Script tự gọi `sudo`. Nó không sửa `/etc/nginx` hay `/etc/bind/named.conf`:
-
-- nginx chạy `nginx -c config/nginx.conf` thành unit tạm `ids-lab-nginx.service`.
-- bind9 chạy `named -c /etc/bind/ids-lab/named.conf` thành unit tạm
-  `ids-lab-bind9.service`. Script chép `config/bind/` vào `/etc/bind/ids-lab/`
-  vì AppArmor của named chỉ cho đọc config trong `/etc/bind`.
-- Trước khi chạy, script kiểm tra bằng `nginx -t`, `named-checkconf`,
-  `named-checkzone`. Nếu service mặc định `nginx` hoặc `bind9` đang chạy, script
-  tắt chúng để nhả cổng 80 và 53.
-
-### 4. Chạy live
-
-Trên **Server**, xác định interface ở sau `dev` trong kết quả `ip route get`.
-Nếu thử HTTP hoặc DNS, bật nginx và bind9 theo mục 3 trước khi gửi request.
-
-```bash
-ip -4 route get 10.10.10.10
-```
-
-Thay `TEN_CARD` bằng interface vừa xác định:
-
-```bash
-./scripts/run_live.sh start TEN_CARD
-./scripts/run_live.sh status
-```
-
-`start` chạy một tiến trình nền bằng unit tạm `suricata-ids-lab.service` và chờ
-engine sẵn sàng. Tiến trình tiếp tục khi đóng SSH. Script tự gọi `sudo` để điều
-khiển systemd. Nếu phiên đang chạy, dùng `stop` trước khi bắt đầu phiên mới.
-`status` hiển thị trạng thái phiên và đường dẫn EVE. `status` và `stop` dùng
-phiên hiện tại, vì vậy hai lệnh này không kéo repo.
-
-Nếu muốn thu PCAP của T01 để chạy offline, mở terminal thứ hai trên Server
-sau khi `start` báo thành công. Dùng cùng interface và thư mục phiên đã in ra:
-
-```bash
-iface=TEN_CARD
-case_dir=/duong/dan/toi/thu_muc_phien_live
-sudo tcpdump -i "$iface" -Z "$(id -un)" -s 0 -w "$case_dir/input.pcap" \
-  'host 10.10.10.10 and tcp port 80'
-```
-
-Để thử T01, gửi yêu cầu từ **Client** sau khi Suricata sẵn sàng và tcpdump
-đã bắt đầu nghe nếu dùng bước thu PCAP:
-
-```bash
-curl --noproxy '*' --http1.1 --fail --show-error --max-time 10 http://10.10.10.20/ids-demo-check
-```
-
-Nếu đang chạy tcpdump, bấm `Ctrl+C` trong terminal đó để đóng PCAP. Sau đó
-kết thúc phiên trên **Server**:
-
-```bash
-./scripts/run_live.sh stop
-```
-
-`stop` gửi `SIGINT`, chờ engine đóng file và in đường dẫn `eve.json`. File
-được giữ tại `results/live_<thời_gian>.<hậu_tố>/eve.json`. Với T01, kiểm tra
-`alert.signature_id` có giá trị `1000001`. Lần `start` sau tạo tiến trình và
-thư mục mới. Xem lỗi bằng `sudo journalctl -u suricata-ids-lab.service -b`.
-
-### 5. Đọc lại PCAP offline
-
-Truyền một hoặc nhiều file PCAP đã có. Ví dụ, dùng file vừa bắt trong phiên live
-hoặc các file đã đưa vào `tests/pcaps/`.
-
-```bash
-./scripts/run_offline.sh /duong/dan/toi/input.pcap
-./scripts/run_offline.sh tests/pcaps/T01.pcap tests/pcaps/T02.pcap
-```
-
-Mỗi lần gọi script tạo một lượt `results/offline_<thời_gian>.<hậu_tố>/`. Script
-sao chép PCAP thành `001/input.pcap`, `002/input.pcap` theo thứ tự đối số. Mỗi
-PCAP có một tiến trình Suricata riêng, ghi `eve.json` cạnh bản sao đó. Truyền
-PCAP đã ghi xong để bản sao chứa đầy đủ dữ liệu. Runner Python vẫn đang ở bước
-kiểm tra và liệt kê danh mục.
+`main.py` điều phối: đọc danh mục, chạy script, gọi `pcap_check`, `eve_parser`,
+`eval_metrics` và `make_report`.
 
 ## Luật và 14 ca thử
 
-Luật mẫu: URI chính xác `/ids-demo-check` → **1000001**; User-Agent chính xác
-`IDS-LAB-TEST` → **1000002**; DNS chính xác `alert.ids.test` (không phân biệt
-hoa/thường) → **1000003**; ≥10 SYN khớp/10 giây theo nguồn, threshold `both`,
-dải 8000–8019 → **1000004**. Ba marker không tự chứng minh tấn công; HTTP bản rõ
-có giới hạn với HTTPS không giải mã. Luật SYN không đếm cổng duy nhất hoặc bao phủ
-mọi kiểu quét. LAB_CLIENT/LAB_SERVER giúp hai máy cùng HOME_NET vẫn khớp.
+Luật mẫu trong `rules/local.rules`: URI chính xác `/ids-demo-check` → **1000001**;
+User-Agent chính xác `IDS-LAB-TEST` → **1000002**; DNS chính xác `alert.ids.test`
+(không phân biệt hoa/thường) → **1000003**; ≥10 SYN khớp trong 10 giây theo nguồn,
+threshold `both`, dải 8000–8019 → **1000004**. Các marker không tự chứng minh tấn công;
+HTTP bản rõ có giới hạn với HTTPS không giải mã; luật SYN không đếm cổng duy nhất.
 **Phải kiểm tra `suricata -T` và traffic thật; chưa xác nhận luật đã chạy.**
 
 | Ca | Input | Expected SID |
@@ -294,65 +301,71 @@ mọi kiểu quét. LAB_CLIENT/LAB_SERVER giúp hai máy cùng HOME_NET vẫn kh
 | T13 | SYN 20 cổng 8000–8019 trong 10 giây | 1000004 |
 | T14 | Một SYN tới 8000, không retry | Rỗng |
 
-Offline: **14 ca × 3 lượt = 42 lần thử**, engine mới cho mỗi ca/lượt để đặt lại
-trạng thái. Không đưa cả thư mục PCAP vào một engine rồi coi các ca độc lập.
-Live tối thiểu T01–T06 và T13–T14; tách kết quả/chỉ số live và offline.
-PCAP phía Server cần xác nhận handshake/request HTTP, query DNS, T12 đúng 3
-request, T13 đúng dải/tốc độ và T14 đúng một SYN. Mã thoát công cụ không đủ
-xác nhận traffic. PCAP/video đã kiểm chứng là dự phòng demo, phải ghi rõ mode.
+Offline: **14 ca × 3 lượt = 42 lần thử**, engine mới cho mỗi ca và lượt để đặt lại trạng
+thái; không đưa cả thư mục PCAP vào một engine rồi coi các ca độc lập. Bộ PCAP chuẩn
+`tests/pcaps/` do `tests/pcaps/gen_pcaps.py` sinh từ `tests.csv`.
 
 ## Dữ liệu và đánh giá
 
 `tests/tests.csv`: `test_id,description,protocol,target_ip,target_port,input_spec,expected_sids`.
 `input_spec` là JSON object trong ô CSV, không được `eval` hoặc ghép thành lệnh shell.
-Kỳ vọng chốt trước chạy; SID cách nhau bằng `;`, ô rỗng nghĩa là tập rỗng.
+Kỳ vọng chốt trước khi chạy; SID cách nhau bằng `;`, ô rỗng nghĩa là tập rỗng.
 
-Mỗi ca/lượt có một dòng `results.csv`:
+Mỗi ca và lượt có một dòng trong `results.csv`:
 
 ```text
 run_id,test_id,expected_sids,observed_sids,traffic_valid,status,evidence_dir
 ```
 
-`traffic_valid` ghi `true`/`false`, parse tường minh. Không trùng run_id/test_id.
-Bằng chứng: `results/<mode>_<run_id>/<test_id>/{input.pcap,eve.json,manifest.json}`;
-mỗi run có thêm `results.csv`, `metrics.json`, `report.html`. Không ghi đè run cũ.
-PCAP chuẩn nằm ở `tests/pcaps/`; `input.pcap` là bản thực tế dùng trong lần chạy.
-Manifest dự kiến ghi mode/run/test, phiên bản, Git commit, hash cấu hình/luật/danh
-mục/PCAP, argv, thời gian có timezone, mã thoát, trạng thái đóng engine/capture/log,
-số lỗi parser và bằng chứng xác minh traffic. Runner gắn run_id/test_id; EVE không
-tự có chúng. Các bước xác minh/ghi file vẫn còn TODO.
+`traffic_valid` ghi `true`/`false`; không trùng cặp `run_id`/`test_id`. `manifest.json`
+của từng ca ghi mode, run, ca, trạng thái, SID kỳ vọng và quan sát, kết quả kiểm tra
+traffic, cờ engine/bằng chứng, số alert, số lỗi parser và SHA-256 của PCAP.
 
 - **PASS:** traffic, engine, log và bằng chứng hợp lệ; hai tập SID bằng nhau.
 - **FAIL:** lần chạy hợp lệ nhưng tập SID khác nhau, kể cả có SID ngoài nhóm.
-- **INVALID:** traffic/engine/capture lỗi, log hỏng hoặc thiếu bằng chứng; loại khỏi ma trận.
+- **INVALID:** traffic/engine lỗi, log hỏng hoặc thiếu bằng chứng; loại khỏi ma trận.
 
-Không alert chưa đủ kết luận ca âm PASS. Parser phải báo số dòng lỗi; lỗi parse,
-I/O hoặc encoding không được biến thành tập alert rỗng. Hiện parser giữ timestamp
-ở dạng chuỗi; kiểm tra thời gian/timezone/IP/phạm vi ca khi tích hợp còn TODO.
-Evaluator hiện nhận các cờ đã xác minh từ caller, chưa tự kiểm chứng PCAP/manifest.
+Không có alert chưa đủ kết luận ca âm PASS. Lỗi parse, I/O hoặc encoding không được biến
+thành tập alert rỗng.
 
 TP/FP/TN/FN tính theo từng **cặp ca–SID** trong 4 SID. Expected có/observed có → TP;
-có/không → FN; không/có → FP; không/không → TN. Expected SID 1 nhưng thấy SID 2
-là một FN, một FP và ca FAIL. SID ngoài nhóm vẫn gây FAIL, không thêm vào ma trận.
+có/không → FN; không/có → FP; không/không → TN. Expected SID 1 nhưng thấy SID 2 là một
+FN, một FP và ca FAIL. SID ngoài nhóm vẫn gây FAIL, không thêm vào ma trận.
 Precision = TP/(TP+FP), Recall = TP/(TP+FN); mẫu số 0 → **N/A** (`null` trong JSON).
-Không đếm số alert thành số ca; không gọi thời gian xử lý cả PCAP là độ trễ từng gói.
-Kết luận giới hạn trong dữ liệu lab.
+Không đếm số alert thành số ca. Kết luận giới hạn trong dữ liệu lab.
 
 `tests/fixtures/` chỉ chứa **mock để kiểm thử code**, không dùng làm số liệu thật.
 `results/`, `.env` thật, key/token, cấu hình `*.local.*`, log, VM/video lớn bị ignore.
-PCAP chuẩn được phép Git theo dõi: kiểm tra dữ liệu nhạy cảm và kích thước trước
-commit. Không đưa thông tin VPS thật lên repository public.
+Không đưa thông tin VPS thật lên repository public.
 
-## Việc còn lại và mốc hoàn thành
+## Cấu trúc thư mục
 
-Hoàn thiện runner/traffic generator, lock lab, manifest/xác minh bằng chứng,
-parser tích hợp và HTML; tạo PCAP thật rồi chạy đủ live/offline. Viết báo cáo,
-làm slide/video sau khi có dữ liệu. Dùng nhánh riêng, commit nhỏ, review trước merge;
-không sửa expected sau khi thấy kết quả.
+```text
+project-ids-suricata/
+├── main.py                 # Lối tắt: ./main.py ... (gọi src/main.py)
+├── config/
+│   ├── suricata.yaml       # Cấu hình chính: IP, bộ luật, các loại sự kiện EVE
+│   ├── nginx.conf          # nginx độc lập, cổng 80, dùng bởi start_lab.sh
+│   └── bind/               # bind9 (cổng 53): named.conf và zone db.ids.test
+├── rules/local.rules       # Bốn luật mẫu: URI, User-Agent, DNS, SYN dồn dập
+├── scripts/                # update_repo, start_lab/stop_lab, run_offline, run_live, lib/
+├── src/
+│   ├── main.py             # Điều phối offline, đánh giá, ghi kết quả và báo cáo
+│   ├── live.py             # Chế độ live: in alert theo thời gian thực, thống kê khi dừng
+│   ├── pcap_check.py       # Kiểm tra PCAP đúng input_spec (căn cứ traffic_valid)
+│   ├── eve_parser.py       # Đọc eve.json, trích SID/IP/thời gian, báo lỗi từng dòng
+│   ├── eval_metrics.py     # PASS/FAIL/INVALID và TP/FP/TN/FN, precision/recall
+│   └── make_report.py      # Tạo report.html từ results.csv và metrics.json
+├── tests/
+│   ├── tests.csv           # 14 ca: giao thức, đích, input_spec, SID kỳ vọng
+│   ├── test_eve_parser.py  # Unit test parser và báo cáo bằng dữ liệu giả
+│   ├── test_eval_metrics.py # Unit test so sánh SID và chỉ số
+│   ├── fixtures/           # Dữ liệu giả để thử code, không phải số liệu lab
+│   └── pcaps/              # T01…T14_*.pcap, ALL_tests_combined.pcap, gen_pcaps.py
+└── results/                # Kết quả từng lần chạy; không đưa Git
+```
 
-Năm 2026: bắt đầu 02/11; chốt tính năng 29/11; đủ số liệu và báo cáo đầy đủ 06/12;
-đóng băng code 10/12; hoàn tất nội bộ 13/12; kiểm tra/diễn tập 14–18/12;
-**hạn cuối 18/12**.
+Chạy unit test (không cần Suricata): `python3 -m unittest discover -s tests -v`.
 
 ## Tham khảo chính thức
 

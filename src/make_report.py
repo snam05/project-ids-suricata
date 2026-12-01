@@ -14,9 +14,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from .eval_metrics import CaseResult, GROUP_SIDS, aggregate_metrics
+from .eval_metrics import CaseResult, aggregate_metrics, configured_sids
 from .eve_parser import parse_eve
-from .run_tests import format_sids, parse_sids
+from .main import format_sids, parse_sids
 
 RESULT_FIELDS = (
     "run_id",
@@ -115,8 +115,8 @@ def load_results_csv(path: Path) -> list[CaseResult]:
             seen_pairs.add(pair)
 
             expected = parse_sids(row["expected_sids"])
-            if not expected <= GROUP_SIDS:
-                raise ValueError(f"Dòng {line_no}: expected_sids chứa SID ngoài 4 SID của nhóm")
+            if not expected <= configured_sids():
+                raise ValueError(f"Dòng {line_no}: expected_sids chứa SID không có trong rule-files")
             observed = parse_sids(row["observed_sids"])
             traffic_valid = _parse_bool_strict(row["traffic_valid"].strip())
             status = row["status"].strip()
@@ -277,7 +277,7 @@ def make_report(results_csv: Path, metrics_json: Path, output: Path) -> None:
         )
 
     per_sid_rows = []
-    for sid in sorted(GROUP_SIDS):
+    for sid in sorted(configured_sids()):
         b = per_sid[str(sid)]
         per_sid_rows.append(
             f"<tr>"
@@ -483,7 +483,7 @@ def make_report(results_csv: Path, metrics_json: Path, output: Path) -> None:
       (ví dụ ca T12 gửi lặp 3 request) thành nhiều ca thành công. Các ca INVALID không đưa vào ma trận TP/FP/TN/FN.
     </p>
 
-    <h2>2. Ma trận Đánh giá và Chỉ số (Tính trên 4 SID của nhóm)</h2>
+    <h2>2. Ma trận Đánh giá và Chỉ số (Tính trên các SID trong rule-files)</h2>
     <table>
       <thead>
         <tr>
