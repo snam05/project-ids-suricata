@@ -1,7 +1,11 @@
 """Kiểm tra logic tập SID; mock không được dùng làm kết quả lab."""
 import unittest
+from unittest import mock
 from src.eval_metrics import evaluate_case, aggregate_metrics
-from src.run_tests import parse_sids
+from src.main import parse_sids
+
+# Cố định nhóm 4 SID gốc để các con số TP/FP/TN/FN không đổi khi local.rules có thêm luật.
+GROUP_SIDS = frozenset({1000001, 1000002, 1000003, 1000004})
 
 
 def valid_case(expected, observed, **kwargs):
@@ -12,6 +16,14 @@ def valid_case(expected, observed, **kwargs):
 
 
 class EvaluationTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch("src.eval_metrics.configured_sids", return_value=GROUP_SIDS)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_real_rule_files_contain_group_sids(self):
+        from src.eval_metrics import load_sids
+        self.assertTrue(GROUP_SIDS <= load_sids())
     def test_wrong_sid_is_one_fn_and_one_fp(self):
         result = valid_case({1000001}, {1000002})
         self.assertEqual(result.status, "FAIL")

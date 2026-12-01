@@ -9,3 +9,24 @@ alert dns $LAB_CLIENT any -> $LAB_SERVER 53 (msg:"IDS LAB exact DNS marker"; dns
 # Chỉ báo SYN dồn dập trên dải lab; không đếm số cổng DUY NHẤT.
 # flags:S chỉ gói SYN thuần. Threshold tính gói khớp theo IP nguồn.
 alert tcp $LAB_CLIENT any -> $LAB_SERVER 8000:8019 (msg:"IDS LAB SYN burst indicator"; flags:S; threshold: type both, track by_src, count 10, seconds 10; sid:1000004; rev:1;)
+
+# ---------------------------------------------------------------------------
+# Luật mở rộng (SID 1000101+), ca thử T15–T56. Chưa chạy suricata -T trên Server lab.
+# HTTP URI: dùng http.uri.raw + url_decode (giải mã %HH và '+') để không phụ thuộc
+# việc http.uri chuẩn hoá có bỏ đoạn "../" hay giải mã query hay không.
+# Không bắt mã hoá kép (%252e...), %uXXXX hay HTTPS không giải mã.
+# ---------------------------------------------------------------------------
+# User-Agent mặc định của công cụ quét: sqlmap/x.y, Nikto/x.y, Nmap Scripting Engine.
+alert http $LAB_CLIENT any -> $LAB_SERVER 80 (msg:"IDS LAB scanner User-Agent (sqlmap/nikto/nmap)"; flow:established,to_server; http.user_agent; pcre:"/(?:\bsqlmap\/|\bnikto\/|nmap scripting engine)/i"; sid:1000101; rev:1;)
+# Directory traversal: "../" hoặc "..\" sau khi giải mã URL, trên URI gốc.
+alert http $LAB_CLIENT any -> $LAB_SERVER 80 (msg:"IDS LAB directory traversal in URI"; flow:established,to_server; http.uri.raw; url_decode; pcre:"/\.\.[\/\\]/"; sid:1000102; rev:1;)
+# SQLi trên URI: UNION SELECT, ' OR/AND n=n, SLEEP(/BENCHMARK(, information_schema.
+alert http $LAB_CLIENT any -> $LAB_SERVER 80 (msg:"IDS LAB SQL injection in URI"; flow:established,to_server; http.uri.raw; url_decode; pcre:"/(?:\bunion(?:\s|\/\*.*?\*\/)+(?:all(?:\s|\/\*.*?\*\/)+)?select\b|'\s*(?:or|and)\s+'?\d+'?\s*=\s*'?\d+|\b(?:sleep|benchmark)\s*\(|\binformation_schema\b)/i"; sid:1000103; rev:1;)
+# XSS trên URI: thẻ <script>, thuộc tính on*=, scheme javascript:, thẻ <iframe>/<svg>.
+alert http $LAB_CLIENT any -> $LAB_SERVER 80 (msg:"IDS LAB cross-site scripting in URI"; flow:established,to_server; http.uri.raw; url_decode; pcre:"/(?:<\s*\/?\s*script\b|<[^>]*\bon(?:error|load|mouseover|focus|click)\s*=|javascript\s*:|<\s*(?:iframe|svg)\b)/i"; sid:1000104; rev:1;)
+# Tên miền truy vấn dài hơn 60 ký tự (dấu hiệu DNS tunneling/exfiltration).
+alert dns $LAB_CLIENT any -> $LAB_SERVER 53 (msg:"IDS LAB overly long DNS query name"; dns.query; bsize:>60; sid:1000105; rev:1;)
+# >=10 truy vấn TXT trong 60 giây từ một nguồn. Header một chiều nên chỉ đếm request.
+alert dns $LAB_CLIENT any -> $LAB_SERVER 53 (msg:"IDS LAB burst of DNS TXT queries"; dns.rrtype:16; threshold: type both, track by_src, count 10, seconds 60; sid:1000106; rev:1;)
+# >=5 SYN thuần tới cổng 22 trong 30 giây từ một nguồn (dò/brute-force SSH).
+alert tcp $LAB_CLIENT any -> $LAB_SERVER 22 (msg:"IDS LAB SYN burst to SSH port 22"; flags:S; threshold: type both, track by_src, count 5, seconds 30; sid:1000107; rev:1;)

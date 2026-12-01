@@ -147,9 +147,13 @@ def syn_scan(cap, server, spec):
     n = int(spec.get("syn_packets", len(ports)))
     window = float(spec.get("max_window_seconds", 10))
     gap = min(0.25, (window * 0.8) / max(n, 1))  # keep the whole burst well inside the window
-    sport = 40000 + random.randint(0, 999)
+    sport0 = 40000 + random.randint(0, 999)
+    # new_sport_per_syn: mỗi SYN một cổng nguồn (kết nối mới, kiểu brute-force),
+    # tránh nhiều SYN cùng 5-tuple khi dồn vào một cổng. Mặc định tắt -> T01–T14 không đổi.
+    per_syn = bool(spec.get("new_sport_per_syn", False))
     for i in range(n):
         p = ports[i % len(ports)]
+        sport = sport0 + i if per_syn else sport0
         seq = random.getrandbits(32)
         cap.add(eth(tcp(CLIENT_IP, server, sport, p, seq, 0, SYN, opts=SYN_OPTS), True),
                 0.01 if i == 0 else gap)

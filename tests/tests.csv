@@ -13,3 +13,45 @@ T11,URI và User-Agent cùng khớp,HTTP,10.10.10.20,80,"{""uri"":""/ids-demo-ch
 T12,URI khớp lặp đúng 3 lần,HTTP,10.10.10.20,80,"{""uri"":""/ids-demo-check"",""user_agent"":""Mozilla/5.0"",""repeat"":3}",1000001
 T13,SYN tới 20 cổng trong 10 giây,TCP_SYN,10.10.10.20,8000,"{""ports"":""8000-8019"",""syn_packets"":20,""max_window_seconds"":10,""retries"":0}",1000004
 T14,"Một SYN duy nhất, không retry",TCP_SYN,10.10.10.20,8000,"{""ports"":""8000"",""syn_packets"":1,""retries"":0}",
+T15,User-Agent sqlmap,HTTP,10.10.10.20,80,"{""uri"":""/index.php?id=1"",""user_agent"":""sqlmap/1.8.2#stable (https://sqlmap.org)"",""repeat"":1}",1000101
+T16,User-Agent Nikto,HTTP,10.10.10.20,80,"{""uri"":""/index.html"",""user_agent"":""Mozilla/5.00 (Nikto/2.5.0) (Evasions:None) (Test:000001)"",""repeat"":1}",1000101
+T17,User-Agent Nmap Scripting Engine,HTTP,10.10.10.20,80,"{""uri"":""/"",""user_agent"":""Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)"",""repeat"":1}",1000101
+T18,User-Agent trình duyệt Chrome,HTTP,10.10.10.20,80,"{""uri"":""/index.html"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T19,User-Agent curl,HTTP,10.10.10.20,80,"{""uri"":""/index.html"",""user_agent"":""curl/8.5.0"",""repeat"":1}",
+T20,User-Agent python-requests,HTTP,10.10.10.20,80,"{""uri"":""/api/status"",""user_agent"":""python-requests/2.31.0"",""repeat"":1}",
+T21,"Từ sqlmap chỉ nằm trong URI, UA bình thường",HTTP,10.10.10.20,80,"{""uri"":""/tools/sqlmap-guide.html"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T22,Traversal ../ dạng rõ,HTTP,10.10.10.20,80,"{""uri"":""/static/../../../etc/passwd"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000102
+T23,Traversal ..%2F mã hoá URL trong query,HTTP,10.10.10.20,80,"{""uri"":""/download.php?file=..%2F..%2F..%2Fetc%2Fpasswd"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000102
+T24,Traversal ..%5c (dấu \) mã hoá URL,HTTP,10.10.10.20,80,"{""uri"":""/view.php?page=..%5c..%5cwindows%5cwin.ini"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000102
+T25,URI thường không có ..,HTTP,10.10.10.20,80,"{""uri"":""/images/logo.png"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T26,"Hai dấu chấm trong tên file, không có /",HTTP,10.10.10.20,80,"{""uri"":""/docs/report..final.pdf"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T27,"Đoạn ./ một chấm, không phải ../",HTTP,10.10.10.20,80,"{""uri"":""/files/v1.2/./readme.txt"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T28,SQLi ' OR 1=1-- mã hoá URL,HTTP,10.10.10.20,80,"{""uri"":""/products.php?id=1%27%20OR%201=1--"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000103
+T29,SQLi UNION SELECT dùng dấu +,HTTP,10.10.10.20,80,"{""uri"":""/item.php?id=-1+UNION+SELECT+username,password+FROM+users--"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000103
+T30,SQLi time-based AND SLEEP(5),HTTP,10.10.10.20,80,"{""uri"":""/news.php?id=1%20AND%20SLEEP(5)"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000103
+T31,Từ union trong tìm kiếm bình thường,HTTP,10.10.10.20,80,"{""uri"":""/search?q=union+station+hours"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T32,Từ select trong đường dẫn,HTTP,10.10.10.20,80,"{""uri"":""/plans/select-your-plan.html"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T33,Tên có dấu nháy o'brien,HTTP,10.10.10.20,80,"{""uri"":""/users?name=o%27brien"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T34,Từ sleep không có dấu (,HTTP,10.10.10.20,80,"{""uri"":""/search?q=sleep+tips"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T35,XSS thẻ <script> mã hoá URL,HTTP,10.10.10.20,80,"{""uri"":""/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000104
+T36,XSS <img onerror=>,HTTP,10.10.10.20,80,"{""uri"":""/comment?text=%3Cimg%20src=x%20onerror=alert(1)%3E"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000104
+T37,XSS scheme javascript:,HTTP,10.10.10.20,80,"{""uri"":""/redirect?url=javascript:alert(document.cookie)"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",1000104
+T38,Từ javascript không có dấu :,HTTP,10.10.10.20,80,"{""uri"":""/search?q=javascript+tutorial"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T39,Từ scripting trong đường dẫn,HTTP,10.10.10.20,80,"{""uri"":""/docs/scripting-guide.html"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T40,Dấu < trong biểu thức,HTTP,10.10.10.20,80,"{""uri"":""/calc?expr=1%3C2"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T41,Từ online (có 'on') bình thường,HTTP,10.10.10.20,80,"{""uri"":""/search?q=online+course"",""user_agent"":""Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"",""repeat"":1}",
+T42,DNS tên dài 61 ký tự (vượt ngưỡng 60),DNS,10.10.10.20,53,"{""query"":""dGhpcy1pcy1hLXZlcnktbG9uZy1leGZpbHRyYXRpb24tc3RyaW5n.ids.test"",""qtype"":""A"",""transport"":""udp"",""tries"":1}",1000105
+T43,DNS tên dài kiểu exfiltration nhiều nhãn,DNS,10.10.10.20,53,"{""query"":""4f6e652074776f20746872656520666f7572206669766520736978.c2a1b9e8d7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8.x.ids.test"",""qtype"":""A"",""transport"":""udp"",""tries"":1}",1000105
+T44,DNS tên ngắn bình thường,DNS,10.10.10.20,53,"{""query"":""www.ids.test"",""qtype"":""A"",""transport"":""udp"",""tries"":1}",
+T45,"DNS tên đúng 60 ký tự (biên, không báo)",DNS,10.10.10.20,53,"{""query"":""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ids.test"",""qtype"":""A"",""transport"":""udp"",""tries"":1}",
+T46,DNS tên dài hợp lệ 57 ký tự,DNS,10.10.10.20,53,"{""query"":""very-long-but-legitimate-subdomain-name-for-test.ids.test"",""qtype"":""A"",""transport"":""udp"",""tries"":1}",
+T47,10 truy vấn TXT (đúng ngưỡng),DNS,10.10.10.20,53,"{""query"":""txt.ids.test"",""qtype"":""TXT"",""transport"":""udp"",""tries"":10}",1000106
+T48,25 truy vấn TXT,DNS,10.10.10.20,53,"{""query"":""txt.ids.test"",""qtype"":""TXT"",""transport"":""udp"",""tries"":25}",1000106
+T49,1 truy vấn TXT,DNS,10.10.10.20,53,"{""query"":""txt.ids.test"",""qtype"":""TXT"",""transport"":""udp"",""tries"":1}",
+T50,9 truy vấn TXT (dưới ngưỡng),DNS,10.10.10.20,53,"{""query"":""txt.ids.test"",""qtype"":""TXT"",""transport"":""udp"",""tries"":9}",
+T51,15 truy vấn A (nhiều nhưng không phải TXT),DNS,10.10.10.20,53,"{""query"":""www.ids.test"",""qtype"":""A"",""transport"":""udp"",""tries"":15}",
+T52,5 SYN tới cổng 22 (đúng ngưỡng),TCP_SYN,10.10.10.20,22,"{""ports"":""22"",""syn_packets"":5,""max_window_seconds"":30,""retries"":0,""new_sport_per_syn"":true}",1000107
+T53,30 SYN tới cổng 22,TCP_SYN,10.10.10.20,22,"{""ports"":""22"",""syn_packets"":30,""max_window_seconds"":30,""retries"":0,""new_sport_per_syn"":true}",1000107
+T54,4 SYN tới cổng 22 (dưới ngưỡng),TCP_SYN,10.10.10.20,22,"{""ports"":""22"",""syn_packets"":4,""max_window_seconds"":30,""retries"":0,""new_sport_per_syn"":true}",
+T55,1 SYN tới cổng 22,TCP_SYN,10.10.10.20,22,"{""ports"":""22"",""syn_packets"":1,""max_window_seconds"":30,""retries"":0,""new_sport_per_syn"":true}",
+T56,10 SYN tới cổng 2222 (không phải 22),TCP_SYN,10.10.10.20,2222,"{""ports"":""2222"",""syn_packets"":10,""max_window_seconds"":30,""retries"":0,""new_sport_per_syn"":true}",
