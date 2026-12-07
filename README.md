@@ -27,7 +27,8 @@ import) và không chạy từ thư mục khác (lỗi `No module named 'src'`).
 | Mục đích | kiểm tra lab và luật có đúng không | quan sát Suricata nhận request thật |
 | Traffic | PCAP dựng sẵn `tests/pcaps/Tnn_*.pcap` | Client tự gõ `curl`, `dig`, `nmap`... |
 | Bộ ca T01–T14 (`tests.csv`) | có: so SID kỳ vọng, ra PASS/FAIL/INVALID | không dùng |
-| Kết quả | `results.csv`, `metrics.json`, `report.html` | alert theo thời gian thực, bảng thống kê khi dừng |
+| Theo dõi khi chạy | log tiến trình | alert trên terminal + dashboard web `http://IP_Server:8080/` |
+| Kết quả | `results/suite_offline_<giờ>/`: `results.csv`, `metrics.json`, `report.html` | `results/suite_live_<giờ>/`: `alerts.csv`, `metrics.json`, `report.html` (thống kê, không PASS/FAIL) |
 | Cần Client | không | có |
 
 `main.py` tự quản lý nginx và bind9 của lab ở cả hai chế độ: kiểm tra, **bật** trước khi
@@ -105,18 +106,56 @@ curl -A IDS-LAB-TEST http://10.10.10.20/
 dig @10.10.10.20 alert.ids.test
 ```
 
-`main.py` bật nginx và bind9, gọi `scripts/run_live.sh start` (Suricata chạy nền bằng
-systemd, script tự gọi `sudo`) rồi in từng alert ngay khi Suricata ghi:
+`main.py` mở dashboard web, bật nginx và bind9, gọi `scripts/run_live.sh start` (Suricata
+chạy nền bằng systemd, script tự gọi `sudo`), rồi đọc `eve.json` **tăng dần** (kiểu `tail -f`,
+`EveTailer` trong `src/eve_parser.py`) mỗi `--refresh` giây và in từng alert mới:
 
 ```text
+[web] Dashboard live: http://10.10.10.20:8080/  (lắng nghe 0.0.0.0:8080)
 [10:15:02.331] SID 1000001 | 10.10.10.10 -> 10.10.10.20:80 | IDS LAB exact HTTP URI marker
 ```
 
-Bấm `Ctrl+C` trên Server để dừng Suricata. `main.py` đọc `eve.json` và in bảng thống kê:
-tổng alert, số alert theo SID, theo cặp IP, mốc thời gian đầu và cuối, số sự kiện EVE,
-số dòng lỗi. Bảng này cũng được lưu thành `live_summary.json` cạnh `eve.json` trong
-`results/live_<giờ>.<hậu_tố>/`. Live không có SID kỳ vọng nên không có PASS/FAIL hay
-TP/FP. Mã thoát `0` khi dừng sạch.
+#### Dashboard web
+
+Mở URL in ra (mặc định cổng `8080`, lắng nghe mọi interface) bằng trình duyệt trên máy
+cùng mạng lab. Trang tự cập nhật mỗi `--refresh` giây qua Server-Sent Events, không cần
+Internet (không dùng CDN):
+
+- trạng thái phiên, interface, thời gian chạy;
+- tổng alert, alert trong 10/60 giây qua, số SID đã kích hoạt trên tổng số luật, số dòng
+  EVE và lỗi parser, số gói Suricata bắt được và tỉ lệ drop (từ sự kiện `stats`, khoảng 8
+  giây/lần; N/A khi chưa có);
+- biểu đồ alert mỗi giây trong 5 phút gần nhất;
+- bảng theo SID (đủ mọi luật trong rule-files, luật chưa có alert hiện số 0), top cặp IP,
+  danh sách alert mới nhất.
+
+Khi phiên dừng, trang hiện đường dẫn kết quả và link **Mở báo cáo** (`/report`).
+Webserver **không có đăng nhập** và chỉ đọc; chỉ dùng trong mạng lab. Nếu Server bật
+firewall: `sudo ufw allow from 10.10.10.0/24 to any port 8080 proto tcp`. Chỉ xem trên Server
+(hoặc qua `ssh -L 8080:127.0.0.1:8080`): `--web-host 127.0.0.1`. Không cần web: `--no-web`.
+API: `/api/snapshot` (JSON), `/events` (SSE).
+
+#### Dừng phiên và kết quả
+
+Bấm `Ctrl+C` trên Server. `main.py` dừng Suricata, đọc nốt các dòng Suricata ghi lúc đóng
+file, in bảng thống kê, rồi lưu kết quả vào `results/suite_live_<giờ>/` (giống offline,
+không ghi đè; đổi bằng `--out`):
+
+```text
+results/suite_live_<giờ>/
+├── evidence/        # bản sao thư mục phiên Suricata: eve.json, git-commit.txt, config/, rules/
+├── alerts.csv       # mọi alert: timestamp, sid, signature, src/dest ip:port, proto, app_proto
+├── metrics.json     # thống kê cuối: theo SID, cặp IP, timeline theo phút, sự kiện EVE, engine
+├── manifest.json    # iface, giờ bắt đầu/kết thúc, commit, sha256 eve.json, các cờ tin cậy
+└── report.html      # báo cáo live (tạo lại: python3 -m src.make_report --live THU_MUC)
+```
+
+Live không có SID kỳ vọng nên báo cáo là **thống kê quan sát**, không có PASS/FAIL hay
+TP/FP. `manifest.json` có `valid=true` khi: dừng sạch (`stop_ok`), `eve.json` có sự kiện
+`stats` (`engine_stats_seen`), không có dòng lỗi (`parser_errors=0`) và số alert đọc tăng
+dần khớp số alert đọc lại toàn file (`alert_count_check`); thiếu điều kiện nào thì báo cáo
+hiện cảnh báo. Mã thoát `0` khi `valid`, `1` nếu không. Trong lúc chạy, `live_summary.json`
+cạnh `eve.json` cũng được cập nhật liên tục.
 
 ### nginx và bind9 tự động
 
@@ -142,12 +181,15 @@ sau khi xong. Service nginx và bind9 mặc định bị tắt khi bật lab và
 | `--mode offline\|live` | - | chọn chế độ chạy |
 | `--tests T01,T05` | offline | chọn ca (mặc định cả 14) |
 | `--runs N` | offline | lặp N lượt, mỗi lượt có `run_id` riêng `offline_<giờ>_rN` |
-| `--out DIR` | offline | thư mục kết quả (mặc định `results/suite_offline_<giờ>/`, không ghi đè) |
+| `--out DIR` | offline, live | thư mục kết quả (mặc định `results/suite_<mode>_<giờ>/`, không ghi đè) |
 | `--pcap-dir DIR` | offline | thư mục PCAP (mặc định `tests/pcaps`) |
-| `--client-ip IP` | offline | IP Client dùng để lọc alert (mặc định `10.10.10.10`) |
-| `--no-report` | offline | không tạo `report.html` |
+| `--client-ip IP` | offline, live | offline: IP Client để lọc alert; live: dùng để đoán IP Server in trong URL dashboard (mặc định `10.10.10.10`) |
+| `--no-report` | offline, live | không tạo `report.html` |
 | `--iface IFACE` | live | interface Server bắt gói (bắt buộc) |
-| `--refresh S` | live | giây giữa các lần in alert mới (mặc định 2) |
+| `--refresh S` | live | giây giữa các lần đọc `eve.json` và cập nhật dashboard (mặc định 1) |
+| `--web-host HOST` | live | địa chỉ webserver lắng nghe (mặc định `0.0.0.0`) |
+| `--web-port PORT` | live | cổng dashboard (mặc định `8080`) |
+| `--no-web` | live | không mở dashboard, chỉ in ra terminal |
 | `--no-lab` | offline, live | không tự bật/tắt nginx và bind9 |
 | `--keep-lab` | offline, live | tự bật nginx/bind9 nhưng không tắt khi xong |
 | `--catalog FILE` | tất cả | dùng `tests.csv` khác (mặc định `tests/tests.csv`) |
@@ -164,6 +206,9 @@ sau khi xong. Service nginx và bind9 mặc định bị tắt khi bật lab và
 | `Service Suricata mặc định đang chạy` | `sudo systemctl disable --now suricata` |
 | `Đang có phiên live` | `./scripts/run_live.sh stop`, rồi chạy lại |
 | `Thư mục kết quả đã tồn tại` | đổi `--out` hoặc bỏ tham số này |
+| `Không mở được webserver ...:8080` | cổng đang bị chiếm: dùng `--web-port 8081` hoặc `--no-web` |
+| Không mở được dashboard từ máy khác | kiểm tra firewall Server (`ufw allow ... port 8080`) và `--web-host` không phải `127.0.0.1` |
+| Alert hiện trễ trên dashboard | Suricata có thể đang buffer eve.json: kiểm tra `buffer-size` của `eve-log` |
 | `Cần đúng một PCAP Tnn_*.pcap` | kiểm tra `--pcap-dir`, mỗi ca đúng một file |
 | ca bị INVALID | xem `r1/Tnn/manifest.json`: `traffic_check`, `engine_stats_seen`, `parser_errors` |
 
@@ -351,15 +396,18 @@ project-ids-suricata/
 ├── scripts/                # update_repo, start_lab/stop_lab, run_offline, run_live, lib/
 ├── src/
 │   ├── main.py             # Điều phối offline, đánh giá, ghi kết quả và báo cáo
-│   ├── live.py             # Chế độ live: in alert theo thời gian thực, thống kê khi dừng
+│   ├── live.py             # Chế độ live: tail eve.json, in alert, lưu results/suite_live_<giờ>/
+│   ├── live_web.py         # Trạng thái live dùng chung + webserver dashboard (SSE, stdlib)
+│   ├── web/live.html       # Dashboard live (HTML/JS thuần, không CDN)
 │   ├── pcap_check.py       # Kiểm tra PCAP đúng input_spec (căn cứ traffic_valid)
-│   ├── eve_parser.py       # Đọc eve.json, trích SID/IP/thời gian, báo lỗi từng dòng
-│   ├── eval_metrics.py     # PASS/FAIL/INVALID và TP/FP/TN/FN, precision/recall
-│   └── make_report.py      # Tạo report.html từ results.csv và metrics.json
+│   ├── eve_parser.py       # Đọc eve.json (một lần hoặc tăng dần EveTailer), báo lỗi từng dòng
+│   ├── eval_metrics.py     # PASS/FAIL/INVALID, TP/FP/TN/FN; LiveMetricsAccumulator cho live
+│   └── make_report.py      # report.html offline (results.csv) và live (--live THU_MUC)
 ├── tests/
 │   ├── tests.csv           # 14 ca: giao thức, đích, input_spec, SID kỳ vọng
 │   ├── test_eve_parser.py  # Unit test parser và báo cáo bằng dữ liệu giả
 │   ├── test_eval_metrics.py # Unit test so sánh SID và chỉ số
+│   ├── test_live_web.py    # Unit/e2e test live: dashboard, SSE, lưu kết quả (script giả)
 │   ├── fixtures/           # Dữ liệu giả để thử code, không phải số liệu lab
 │   └── pcaps/              # T01…T14_*.pcap, ALL_tests_combined.pcap, gen_pcaps.py
 └── results/                # Kết quả từng lần chạy; không đưa Git

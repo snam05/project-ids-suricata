@@ -2,7 +2,7 @@
 
   python3 -m src.main --check | --list
   python3 -m src.main --mode offline [--tests T01,T05] [--runs N]   # mọi ca trong tests.csv
-  python3 -m src.main --mode live --iface IFACE   # Client tự gửi curl/dig, Server thống kê
+  python3 -m src.main --mode live --iface IFACE   # Client tự gửi curl/dig; dashboard web :8080
 
 Offline (mọi ca trong tests.csv; SID hợp lệ lấy từ rule-files của config/suricata.yaml): chạy PCAP dựng sẵn qua scripts/run_offline.sh, kiểm tra PCAP
 có đúng ca thử (pcap_check), đọc eve.json (eve_parser), đánh giá (eval_metrics) rồi ghi
@@ -13,7 +13,10 @@ Cả hai chế độ tự kiểm tra và bật nginx/bind9 của lab trước kh
 (scripts/start_lab.sh, stop_lab.sh); xem --no-lab và --keep-lab.
 
 Live (src/live.py) không dùng bộ ca: Suricata chạy trên Server, Client tự gửi request
-bằng curl/dig/nmap; Server in alert theo thời gian thực và thống kê khi dừng.
+bằng curl/dig/nmap; Server đọc eve.json tăng dần, in alert và mở dashboard web
+(src/live_web.py, mặc định http://<IP Server>:8080/) cập nhật theo thời gian thực. Khi dừng
+(Ctrl+C) kết quả lưu vào results/suite_live_<giờ>/: evidence/, alerts.csv, metrics.json,
+manifest.json, report.html (thống kê quan sát, không PASS/FAIL).
 """
 import argparse
 import csv
@@ -133,7 +136,11 @@ class Settings:
     iface: str | None = None
     manage_lab: bool = True
     keep_lab: bool = False
-    refresh: float = 2.0
+    refresh: float = 1.0
+    web: bool = True
+    web_host: str = "0.0.0.0"
+    web_port: int = 8080
+    report: bool = True
 
 
 def select_cases(cases: list[TestCase], spec: str | None) -> list[TestCase]:
@@ -369,14 +376,18 @@ def build_parser() -> argparse.ArgumentParser:
                         help="offline: chạy các ca trong tests.csv bằng PCAP dựng sẵn. live: Suricata nhận request từ Client")
     parser.add_argument("--tests", help="offline: danh sách ca, ví dụ T01,T05 (mặc định: mọi ca trong tests.csv)")
     parser.add_argument("--runs", type=int, default=1, help="offline: số lượt lặp lại (mặc định 1)")
-    parser.add_argument("--out", type=Path, help="offline: thư mục kết quả (mặc định results/suite_offline_<giờ>)")
+    parser.add_argument("--out", type=Path, help="thư mục kết quả (mặc định results/suite_<mode>_<giờ>)")
     parser.add_argument("--pcap-dir", type=Path, default=ROOT / "tests/pcaps", help="offline: thư mục PCAP <test_id>_*.pcap")
     parser.add_argument("--client-ip", default="10.10.10.10", help="offline: IP Client dùng để lọc alert")
     parser.add_argument("--iface", help="live: interface của Server")
-    parser.add_argument("--refresh", type=float, default=2.0, help="live: giây giữa các lần in alert mới (mặc định 2)")
+    parser.add_argument("--refresh", type=float, default=1.0,
+                        help="live: giây giữa các lần đọc eve.json và đẩy lên dashboard (mặc định 1)")
+    parser.add_argument("--web-host", default="0.0.0.0", help="live: địa chỉ webserver lắng nghe (mặc định 0.0.0.0)")
+    parser.add_argument("--web-port", type=int, default=8080, help="live: cổng webserver (mặc định 8080)")
+    parser.add_argument("--no-web", action="store_true", help="live: không mở dashboard web, chỉ in ra terminal")
     parser.add_argument("--no-lab", action="store_true", help="không tự bật/tắt nginx và bind9 (tự quản lý bằng start_lab.sh)")
     parser.add_argument("--keep-lab", action="store_true", help="tự bật nginx/bind9 nhưng không tắt khi xong")
-    parser.add_argument("--no-report", action="store_true", help="offline: không tạo report.html")
+    parser.add_argument("--no-report", action="store_true", help="không tạo report.html")
     parser.add_argument("--run-offline", type=Path, default=ROOT / "scripts/run_offline.sh", help=argparse.SUPPRESS)
     parser.add_argument("--run-live", type=Path, default=ROOT / "scripts/run_live.sh", help=argparse.SUPPRESS)
     return parser
@@ -392,8 +403,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--runs phải >= 1 và --refresh phải > 0")
         if args.mode == "live" and not args.iface:
             raise ValueError("--mode live cần --iface (xem interface bằng: ip -4 route get 10.10.10.10)")
-        if args.mode == "live" and (args.tests or args.runs != 1 or args.out):
-            raise ValueError("--tests/--runs/--out chỉ dùng cho offline; live không chạy bộ ca")
+        if args.mode == "live" and (args.tests or args.runs != 1):
+            raise ValueError("--tests/--runs chỉ dùng cho offline; live không chạy bộ ca")
+        if not 0 <= args.web_port <= 65535:
+            raise ValueError("--web-port phải trong 0..65535")
         selected = select_cases(cases, args.tests)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -411,8 +424,9 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=args.out or ROOT / "results" / f"suite_{args.mode}_{stamp}", stamp=stamp,
         client_ip=args.client_ip, catalog=args.catalog, pcap_dir=args.pcap_dir,
         run_offline=args.run_offline, run_live=args.run_live, iface=args.iface,
-        manage_lab=not args.no_lab, keep_lab=args.keep_lab, refresh=args.refresh)
-    if args.mode == "offline" and cfg.out_dir.exists():
+        manage_lab=not args.no_lab, keep_lab=args.keep_lab, refresh=args.refresh,
+        web=not args.no_web, web_host=args.web_host, web_port=args.web_port, report=not args.no_report)
+    if cfg.out_dir.exists():
         parser.error(f"Thư mục kết quả đã tồn tại: {cfg.out_dir}")
     try:
         with LabServices(cfg.manage_lab, cfg.keep_lab):

@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suricata Live — IDS Lab</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --border: #e3e6ea;
+    --grid: #eceef1;
+    --text: #191919;
+    --muted: #666666;
+    --series: #257de0;
+    --series-hover: #1a5fae;
+    --good: #0b7a24;
+    --good-bg: #e3f5e6;
+    --warn: #8a5a00;
+    --warn-bg: #fdf1d6;
+    --crit: #b42318;
+    --crit-bg: #fde8e7;
+    --idle: #666666;
+    --idle-bg: #eef0f2;
+    --flash: #e8f1fc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #111214;
+      --surface: #191919;
+      --border: #2d2f33;
+      --grid: #26282b;
+      --text: #efefef;
+      --muted: #9c9c9c;
+      --series: #338ced;
+      --series-hover: #6aaef5;
+      --good: #4cc865;
+      --good-bg: #14301b;
+      --warn: #e6b450;
+      --warn-bg: #33270d;
+      --crit: #f07a70;
+      --crit-bg: #3a1714;
+      --idle: #9c9c9c;
+      --idle-bg: #26282b;
+      --flash: #182a40;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 20px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 14px 18px; margin-bottom: 16px;
+  }
+  h1 { font-size: 1.2rem; margin: 0; }
+  h2 { font-size: 0.95rem; margin: 0 0 10px; }
+  .meta { color: var(--muted); font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  .meta code { color: var(--text); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+    border-radius: 999px; font-weight: 600; font-size: 0.8rem;
+  }
+  .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .pill.running { color: var(--good); background: var(--good-bg); }
+  .pill.running::before { animation: pulse 1.6s ease-in-out infinite; }
+  .pill.starting, .pill.stopping { color: var(--warn); background: var(--warn-bg); }
+  .pill.stopped { color: var(--idle); background: var(--idle-bg); }
+  .pill.offline { color: var(--crit); background: var(--crit-bg); }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .pill.running::before { animation: none; } tr.new { animation: none !important; } }
+
+  .banner {
+    border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; border: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .banner.done { border-color: var(--good); }
+  .banner a { color: var(--series); font-weight: 600; }
+  .hidden { display: none !important; }
+
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .kpi .label { color: var(--muted); font-size: 0.8rem; }
+  .kpi .value { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .kpi .sub { color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+  .kpi.warn .value { color: var(--crit); }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+  .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .card-head .note { color: var(--muted); font-size: 0.8rem; }
+  .cols { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+  .cols .card { margin-bottom: 0; }
+  .cols + .card { margin-top: 16px; }
+
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; height: 200px; overflow: visible; }
+  .chart .axis text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart .grid line { stroke: var(--grid); stroke-width: 1; }
+  .chart .baseline { stroke: var(--border); stroke-width: 1; }
+  .chart rect.bar { fill: var(--series); }
+  .chart rect.bar.hover { fill: var(--series-hover); }
+  .tooltip {
+    position: absolute; pointer-events: none; background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 0.8rem;
+    box-shadow: 0 2px 8px rgba(0,0,0,.12); white-space: nowrap; transform: translate(-50%, -110%);
+  }
+  .tooltip b { font-variant-numeric: tabular-nums; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 0.78rem; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.zero td { color: var(--muted); }
+  tr.unknown td:first-child::after { content: " (ngoài rule-files)"; color: var(--warn); font-size: 0.75rem; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; }
+  .bar-cell { position: relative; }
+  .bar-cell span.track { display: block; height: 6px; border-radius: 3px; background: var(--series); min-width: 0; }
+  .feed { max-height: 420px; overflow: auto; }
+  tr.new { animation: flash 2s ease-out; }
+  @keyframes flash { from { background: var(--flash); } to { background: transparent; } }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .events { color: var(--muted); font-size: 0.8rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Suricata Live</h1>
+    <span id="status" class="pill starting">Đang khởi động</span>
+    <div class="meta">
+      <span>Interface: <code id="iface">-</code></span>
+      <span>Bắt đầu: <span id="started">-</span></span>
+      <span>Thời gian chạy: <span id="elapsed">-</span></span>
+      <span>EVE: <code id="eve">-</code></span>
+    </div>
+  </header>
+
+  <div id="done" class="banner done hidden" role="status">
+    <strong>Phiên live đã dừng.</strong> Kết quả đã lưu tại <code id="outdir">-</code>.
+    <a id="reportLink" href="/report" target="_blank" rel="noopener">Mở báo cáo</a>
+  </div>
+  <div id="message" class="banner hidden" role="alert"></div>
+
+  <section class="kpis" aria-label="Chỉ số chính">
+    <div class="kpi"><div class="label">Tổng alert</div><div class="value" id="kAlerts">0</div><div class="sub" id="kAlertsSub">&nbsp;</div></div>
+    <div class="kpi"><div class="label">Alert trong 60 giây qua</div><div class="value" id="k60">0</div><div class="sub" id="k10">10 giây qua: 0</div></div>
+    <div class="kpi"><div class="label">SID đã kích hoạt</div><div class="value" id="kSids">0</div><div class="sub" id="kSidsSub">&nbsp;</div></div>
+    <div class="kpi"><div class="label">Dòng EVE đã đọc</div><div class="value" id="kLines">0</div><div class="sub" id="kErrors">Lỗi parser: 0</div></div>
+    <div class="kpi"><div class="label">Gói đã bắt (kernel)</div><div class="value" id="kPkts">N/A</div><div class="sub" id="kPps">&nbsp;</div></div>
+    <div class="kpi"><div class="label">Gói bị drop</div><div class="value" id="kDrop">N/A</div><div class="sub" id="kDropSub">&nbsp;</div></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Alert mỗi giây — 5 phút gần nhất</h2>
+      <span class="note" id="chartNote">&nbsp;</span>
+    </div>
+    <div class="chart" id="chart">
+      <svg id="chartSvg" role="img" aria-label="Biểu đồ cột số alert mỗi giây trong 5 phút gần nhất"></svg>
+      <div id="tooltip" class="tooltip hidden"></div>
+    </div>
+  </section>
+
+  <div class="cols">
+    <section class="card">
+      <div class="card-head"><h2>Theo SID (mọi luật trong rule-files)</h2></div>
+      <table>
+        <thead><tr><th>SID</th><th>Luật (msg)</th><th class="num">Số alert</th><th style="width:22%"></th></tr></thead>
+        <tbody id="sidBody"></tbody>
+      </table>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>Theo cặp IP</h2><span class="note">top 20</span></div>
+      <table>
+        <thead><tr><th>Nguồn → Đích</th><th class="num">Số alert</th></tr></thead>
+        <tbody id="pairBody"></tbody>
+      </table>
+      <div id="pairEmpty" class="empty">Chưa có alert.</div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="card-head"><h2>Alert mới nhất</h2><span class="note" id="feedNote">&nbsp;</span></div>
+    <div class="feed">
+      <table>
+        <thead><tr><th>Thời gian</th><th>SID</th><th>Luật (msg)</th><th>Nguồn</th><th>Đích</th><th>Giao thức</th></tr></thead>
+        <tbody id="feedBody"></tbody>
+      </table>
+      <div id="feedEmpty" class="empty">Chưa có alert. Gửi request từ Client (curl, dig, nmap...) để thấy alert tại đây.</div>
+    </div>
+  </section>
+
+  <p class="events" id="events">&nbsp;</p>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const nf = new Intl.NumberFormat("vi-VN");
+const fmtInt = (v) => (v === null || v === undefined) ? "N/A" : nf.format(v);
+const fmtPct = (v) => (v === null || v === undefined) ? "N/A" : v.toFixed(v < 1 ? 2 : 1) + "%";
+const STATUS = {
+  starting: "Đang khởi động", running: "Đang chạy", stopping: "Đang dừng",
+  stopped: "Đã dừng", offline: "Mất kết nối"
+};
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") node.className = v; else node.setAttribute(k, v);
+  }
+  for (const c of children) node.append(c instanceof Node ? c : document.createTextNode(c ?? ""));
+  return node;
+}
+function fmtDuration(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return (h ? h + " giờ " : "") + (h || m ? m + " phút " : "") + sec + " giây";
+}
+function timeOf(ts) {
+  // "2026-12-07T10:00:01.234567+0700" -> "10:00:01.234"
+  if (!ts) return "-";
+  const t = ts.indexOf("T");
+  return t >= 0 ? ts.slice(t + 1, t + 13) : ts;
+}
+function setStatus(status) {
+  const pill = $("status");
+  pill.className = "pill " + status;
+  pill.textContent = STATUS[status] || status;
+}
+
+// ---- chart: alert mỗi giây (1 chuỗi -> không cần legend; tooltip khi hover) ----
+const SVGNS = "http://www.w3.org/2000/svg";
+let chartData = null;
+function svgEl(tag, attrs) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+}
+function niceMax(v) {
+  if (v <= 4) return 4;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+function drawChart(timeline) {
+  chartData = timeline;
+  const svg = $("chartSvg");
+  const W = svg.clientWidth || 800, H = 200;
+  const padL = 34, padR = 8, padT = 8, padB = 22;
+  const counts = timeline.counts, n = counts.length;
+  const max = niceMax(Math.max(0, ...counts));
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const step = plotW / n, barW = Math.max(1, step - 1);
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.replaceChildren();
+
+  const grid = svgEl("g", { class: "grid" }), axis = svgEl("g", { class: "axis" });
+  for (let i = 0; i <= 4; i++) {
+    const v = max * i / 4, y = padT + plotH - plotH * i / 4;
+    if (i > 0) grid.append(svgEl("line", { x1: padL, x2: W - padR, y1: y, y2: y }));
+    const t = svgEl("text", { x: padL - 6, y: y + 4, "text-anchor": "end" });
+    t.textContent = Number.isInteger(v) ? v : v.toFixed(1);
+    axis.append(t);
+  }
+  for (let s = 0; s <= 300; s += 60) {
+    const x = padL + plotW * s / 300;
+    const t = svgEl("text", { x, y: H - 6, "text-anchor": s === 0 ? "start" : s === 300 ? "end" : "middle" });
+    t.textContent = s === 300 ? "bây giờ" : "-" + ((300 - s) / 60) + " phút";
+    axis.append(t);
+  }
+  svg.append(grid, axis);
+
+  const bars = svgEl("g", {});
+  counts.forEach((c, i) => {
+    if (!c) return;
+    const h = Math.max(2, plotH * c / max);
+    bars.append(svgEl("rect", {
+      class: "bar", "data-i": i, x: padL + i * step, y: padT + plotH - h,
+      width: barW, height: h, rx: Math.min(2, barW / 2)
+    }));
+  });
+  svg.append(bars, svgEl("line", { class: "baseline", x1: padL, x2: W - padR, y1: padT + plotH, y2: padT + plotH }));
+
+  const total = counts.reduce((a, b) => a + b, 0);
+  $("chartNote").textContent = `${nf.format(total)} alert trong 5 phút · cao nhất ${nf.format(Math.max(0, ...counts))}/giây`;
+}
+function chartHover(ev) {
+  if (!chartData) return;
+  const svg = $("chartSvg"), box = svg.getBoundingClientRect();
+  const W = box.width, padL = 34, padR = 8, n = chartData.counts.length;
+  const x = ev.clientX - box.left;
+  const i = Math.floor((x - padL) / ((W - padL - padR) / n));
+  const tip = $("tooltip");
+  svg.querySelectorAll("rect.bar.hover").forEach((r) => r.classList.remove("hover"));
+  if (i < 0 || i >= n) { tip.classList.add("hidden"); return; }
+  const bar = svg.querySelector(`rect.bar[data-i="${i}"]`);
+  if (bar) bar.classList.add("hover");
+  const when = new Date((chartData.end - (n - 1 - i)) * 1000);
+  tip.replaceChildren(el("span", {}, when.toLocaleTimeString("vi-VN") + " · "),
+                      el("b", {}, nf.format(chartData.counts[i])), el("span", {}, " alert"));
+  tip.style.left = x + "px";
+  tip.style.top = (ev.clientY - box.top) + "px";
+  tip.classList.remove("hidden");
+}
+$("chart").addEventListener("mousemove", chartHover);
+$("chart").addEventListener("mouseleave", () => {
+  $("tooltip").classList.add("hidden");
+  $("chartSvg").querySelectorAll("rect.bar.hover").forEach((r) => r.classList.remove("hover"));
+});
+
+// ---- bảng ----
+function renderSids(rows) {
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  $("sidBody").replaceChildren(...rows.map((r) => {
+    const track = el("span", { class: "track" });
+    track.style.width = (r.count ? Math.max(2, 100 * r.count / max) : 0) + "%";
+    const cls = [r.count ? "" : "zero", r.in_rules ? "" : "unknown"].join(" ").trim();
+    return el("tr", cls ? { class: cls } : {},
+      el("td", {}, el("code", {}, String(r.sid))),
+      el("td", {}, r.signature || "(không có msg)"),
+      el("td", { class: "num" }, fmtInt(r.count)),
+      el("td", { class: "bar-cell" }, track));
+  }));
+}
+function renderPairs(rows) {
+  $("pairEmpty").classList.toggle("hidden", rows.length > 0);
+  $("pairBody").replaceChildren(...rows.map((r) =>
+    el("tr", {}, el("td", {}, el("code", {}, r.pair)), el("td", { class: "num" }, fmtInt(r.count)))));
+}
+const seenAlerts = new Set();
+let firstRender = true;
+function renderFeed(alerts, total) {
+  $("feedEmpty").classList.toggle("hidden", alerts.length > 0);
+  $("feedNote").textContent = alerts.length < total ? `${alerts.length} alert gần nhất / ${nf.format(total)}` : "";
+  $("feedBody").replaceChildren(...alerts.map((a) => {
+    const key = a.line_number + "|" + a.timestamp;
+    const isNew = !firstRender && !seenAlerts.has(key);
+    seenAlerts.add(key);
+    const port = (p) => (p ? ":" + p : "");
+    return el("tr", isNew ? { class: "new" } : {},
+      el("td", { class: "mono" }, timeOf(a.timestamp)),
+      el("td", {}, el("code", {}, String(a.sid))),
+      el("td", {}, a.signature || "(không có msg)"),
+      el("td", { class: "mono" }, a.src_ip + port(a.src_port)),
+      el("td", { class: "mono" }, a.dest_ip + port(a.dest_port)),
+      el("td", {}, [a.app_proto, a.proto].filter(Boolean).join(" / ") || "-"));
+  }));
+  firstRender = false;
+}
+
+function render(s) {
+  setStatus(s.status);
+  $("iface").textContent = s.iface || "-";
+  $("eve").textContent = s.eve || "-";
+  $("started").textContent = s.started_at ? new Date(s.started_at).toLocaleString("vi-VN") : "-";
+  $("elapsed").textContent = fmtDuration(s.elapsed_s);
+
+  $("kAlerts").textContent = fmtInt(s.alert_count);
+  $("kAlertsSub").textContent = s.last_alert ? "Gần nhất: " + timeOf(s.last_alert) : "Chưa có alert";
+  $("k60").textContent = fmtInt(s.alerts_60s);
+  $("k10").textContent = "10 giây qua: " + fmtInt(s.alerts_10s);
+  $("kSids").textContent = fmtInt(s.distinct_sids);
+  $("kSidsSub").textContent = "trên " + fmtInt(s.rule_sid_count) + " luật";
+  $("kLines").textContent = fmtInt(s.line_count);
+  $("kErrors").textContent = "Lỗi parser: " + fmtInt(s.parser_errors);
+  $("kLines").parentElement.classList.toggle("warn", s.parser_errors > 0);
+  const e = s.engine || {};
+  $("kPkts").textContent = fmtInt(e.kernel_packets);
+  $("kPps").textContent = e.pkts_per_sec != null ? nf.format(Math.round(e.pkts_per_sec)) + " gói/giây" :
+                          (s.engine ? " " : "Chờ sự kiện stats (~8 giây)");
+  $("kDrop").textContent = fmtPct(e.drop_pct);
+  $("kDropSub").textContent = e.kernel_drops != null ? fmtInt(e.kernel_drops) + " gói" : " ";
+  $("kDrop").parentElement.classList.toggle("warn", (e.kernel_drops || 0) > 0);
+
+  drawChart(s.timeline);
+  renderSids(s.by_sid);
+  renderPairs(s.by_pair);
+  renderFeed(s.recent_alerts, s.alert_count);
+  $("events").textContent = "Sự kiện EVE: " + (Object.entries(s.event_counts)
+    .map(([k, v]) => `${k}=${nf.format(v)}`).join(", ") || "-");
+
+  const msg = $("message");
+  msg.classList.toggle("hidden", !s.message);
+  msg.textContent = s.message || "";
+  if (s.status === "stopped") {
+    $("done").classList.remove("hidden");
+    $("outdir").textContent = s.out_dir || "-";
+    $("reportLink").classList.toggle("hidden", !s.report);
+  }
+}
+
+// ---- kết nối: SSE, dự phòng poll /api/snapshot ----
+let last = null, source = null, pollTimer = null;
+function onSnapshot(s) {
+  last = s;
+  render(s);
+  if (s.status === "stopped") {
+    if (source) source.close();
+    if (pollTimer) clearInterval(pollTimer);
+  }
+}
+function poll() {
+  fetch("/api/snapshot", { cache: "no-store" })
+    .then((r) => r.json()).then(onSnapshot)
+    .catch(() => { if (!last || last.status !== "stopped") setStatus("offline"); });
+}
+if ("EventSource" in window) {
+  source = new EventSource("/events");
+  source.onmessage = (ev) => onSnapshot(JSON.parse(ev.data));
+  source.onerror = () => { if (!last || last.status !== "stopped") setStatus("offline"); };
+} else {
+  poll();
+  pollTimer = setInterval(poll, 1000);
+}
+window.addEventListener("resize", () => { if (chartData) drawChart(chartData); });
+</script>
+</body>
+</html>

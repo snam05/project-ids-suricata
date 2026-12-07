@@ -1,21 +1,28 @@
 """Chế độ live: chạy Suricata trên Server, Client tự gửi request bằng curl/dig/nmap...
 
 Live không dùng tests.csv (chỉ dành cho offline). Server bật Suricata bằng
-run_live.sh, đọc nối tiếp eve.json (tail -f) để in alert mới và cập nhật thống kê
-real-time vào live_summary.json ngay trong lúc chạy; khi bấm Ctrl+C thì dừng phiên
+run_live.sh, đọc nối tiếp eve.json (EveTailer, kiểu tail -f) để in alert mới, cập nhật
+thống kê real-time (live_summary.json cạnh eve.json) và hiển thị trên dashboard web
+(live_web.py). Khi bấm Ctrl+C: dừng Suricata, đọc nốt eve.json, lưu kết quả vào
+results/suite_live_<giờ>/ (evidence/, alerts.csv, metrics.json, manifest.json, report.html)
 và in bảng thống kê tổng kết.
 """
+import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
-from .eval_metrics import LiveMetricsAccumulator
-from .eve_parser import EveTailer, ParseResult
-from .main import ROOT, RunnerError, Settings
+from .eve_parser import EveTailer, ParseResult, parse_eve
+from .live_web import LiveState, LiveWebServer, guess_local_ip
+from .main import ROOT, VN_TZ, RunnerError, Settings
+from .make_report import LIVE_ALERT_FIELDS, make_live_report
 
 
 def _script_output(cmd: list[str]) -> str:
@@ -80,51 +87,148 @@ def print_stats(summary: dict, eve: Path) -> None:
         print(f"CẢNH BÁO: {summary['parser_errors']} dòng EVE không đọc được.")
 
 
-def serve(cfg: Settings) -> int:
+def _start_web(cfg: Settings, state: LiveState) -> LiveWebServer | None:
+    if not cfg.web:
+        return None
+    web = LiveWebServer(state, cfg.web_host, cfg.web_port, cfg.refresh)
+    try:
+        web.start()
+    except OSError as exc:
+        raise RunnerError(f"Không mở được webserver {cfg.web_host}:{cfg.web_port}: {exc}. "
+                          "Đổi cổng bằng --web-port hoặc tắt bằng --no-web.") from exc
+    shown = guess_local_ip(cfg.client_ip) if cfg.web_host in ("0.0.0.0", "") else None
+    url = web.url(shown)
+    state.set(web_url=url)
+    print(f"[web] Dashboard live: {url}  (lắng nghe {cfg.web_host}:{web.bound_port})", flush=True)
+    return web
+
+
+def _stop_suricata(cfg: Settings) -> bool:
+    stopped = subprocess.run([str(cfg.run_live), "stop"], capture_output=True, text=True, cwd=ROOT)
+    if stopped.returncode != 0:
+        print(f"CẢNH BÁO: run_live.sh stop lỗi: {(stopped.stderr or stopped.stdout).strip()}", file=sys.stderr)
+    return stopped.returncode == 0
+
+
+def _ingest(state: LiveState, lines: list, summary_path: Path) -> None:
+    if not lines:
+        return
+    for alert in state.update(lines):
+        print(_alert_line(alert), flush=True)
+    _write_summary_atomic(summary_path, state.summary())
+
+
+def save_live_results(cfg: Settings, state: LiveState, eve: Path, *, stop_ok: bool) -> dict:
+    """Lưu kết quả phiên vào cfg.out_dir giống offline: evidence/, alerts.csv, metrics.json,
+    manifest.json và report.html. Trả manifest."""
+    from .main import environment_info, sha256  # nhập muộn như serve
+
+    out = cfg.out_dir
+    evidence = out / "evidence"
+    if eve.parent.is_dir():
+        shutil.copytree(eve.parent, evidence, ignore=shutil.ignore_patterns("*.tmp", ".config-check.*"))
+    eve_copy = evidence / "eve.json"
+    parsed = parse_eve(eve_copy) if eve_copy.is_file() else None
+
+    with (out / "alerts.csv").open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(LIVE_ALERT_FIELDS)
+        for a in parsed.alerts if parsed else ():
+            writer.writerow([a.timestamp, a.sid, a.signature or "", a.src_ip, a.src_port or "",
+                             a.dest_ip, a.dest_port or "", a.proto or "", a.app_proto or ""])
+
+    state.mark_stop_time()
+    metrics = state.final()
+    metrics["status"] = "stopped"
+    (out / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    live_count = metrics["alert_count"]
+    file_count = parsed.alert_count if parsed else None
+    manifest = {
+        "mode": "live", "run_id": f"live_{cfg.stamp}", "iface": cfg.iface,
+        "started_at": metrics["started_at"], "stopped_at": metrics["stopped_at"],
+        "duration_s": metrics["elapsed_s"], "client_ip": cfg.client_ip,
+        "source_run_dir": str(eve.parent), "eve_sha256": sha256(eve_copy),
+        "stop_ok": stop_ok, "evidence_complete": parsed is not None,
+        "engine_stats_seen": bool(parsed and parsed.has_stats),
+        "parser_errors": parsed.error_count if parsed else None,
+        "alert_count": file_count,
+        "alert_count_check": {"live": live_count, "file": file_count, "match": live_count == file_count},
+        "web_url": state.info.get("web_url"),
+        "created": datetime.now(VN_TZ).isoformat(),
+        **environment_info(),
+    }
+    manifest["valid"] = bool(stop_ok and manifest["evidence_complete"] and manifest["engine_stats_seen"]
+                             and manifest["parser_errors"] == 0 and manifest["alert_count_check"]["match"])
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if cfg.report:
+        make_live_report(out)
+    return manifest
+
+
+def serve(cfg: Settings, stop_event: threading.Event | None = None) -> int:
+    """Chạy phiên live tới khi Ctrl+C (hoặc stop_event được set, dùng cho test)."""
     if not cfg.iface:
         raise RunnerError("Chế độ live cần --iface")
-    started = _script_output([str(cfg.run_live), "start", cfg.iface])
-    eve_line = next((l for l in started.splitlines() if l.startswith("EVE:")), None)
-    if eve_line is None:
-        raise RunnerError("run_live.sh start không in đường dẫn EVE")
-    eve = Path(eve_line.split(":", 1)[1].strip())
-    summary_path = eve.parent / "live_summary.json"
-    tailer = EveTailer(eve)
-    acc = LiveMetricsAccumulator()
-    _write_summary_atomic(summary_path, acc.snapshot(include_recent=True))
-
-    print(f"Suricata live đang chạy trên {cfg.iface}. EVE: {eve}")
-    print("Gửi request từ Client (curl, dig, nmap...). Alert mới và live_summary.json "
-          "cập nhật liên tục; Ctrl+C để dừng.\n", flush=True)
-
+    state = LiveState(iface=cfg.iface)
+    web = _start_web(cfg, state)  # bind cổng trước khi bật Suricata: cổng bận thì chưa có gì để dọn
     try:
-        while True:
-            time.sleep(cfg.refresh)
-            new_lines = tailer.read_new()
-            if new_lines:
-                for alert in acc.update_batch(new_lines):
-                    print(_alert_line(alert), flush=True)
-                _write_summary_atomic(summary_path, acc.snapshot(include_recent=True))
-    except KeyboardInterrupt:
-        print("\nĐang dừng Suricata...", file=sys.stderr)
+        cfg.out_dir.parent.mkdir(parents=True, exist_ok=True)
+        cfg.out_dir.mkdir()
+        started = _script_output([str(cfg.run_live), "start", cfg.iface])
+        eve_line = next((l for l in started.splitlines() if l.startswith("EVE:")), None)
+        if eve_line is None:
+            _stop_suricata(cfg)
+            raise RunnerError("run_live.sh start không in đường dẫn EVE")
+        eve = Path(eve_line.split(":", 1)[1].strip())
+        summary_path = eve.parent / "live_summary.json"
+        tailer = EveTailer(eve)
+        state.set("running", eve=str(eve))
 
-    stopped = subprocess.run([str(cfg.run_live), "stop"], capture_output=True, text=True, cwd=ROOT)
-    stop_ok = stopped.returncode == 0
-    if not stop_ok:
-        print(f"CẢNH BÁO: run_live.sh stop lỗi: {(stopped.stderr or stopped.stdout).strip()}", file=sys.stderr)
-    if not eve.is_file():
-        raise RunnerError(f"Không thấy {eve}")
+        print(f"Suricata live đang chạy trên {cfg.iface}. EVE: {eve}")
+        print("Gửi request từ Client (curl, dig, nmap...). Alert mới hiện bên dưới và trên "
+              "dashboard; Ctrl+C để dừng, lưu kết quả và tạo báo cáo.\n", flush=True)
+        try:
+            while not (stop_event and stop_event.is_set()):
+                if stop_event:
+                    stop_event.wait(cfg.refresh)
+                else:
+                    time.sleep(cfg.refresh)
+                _ingest(state, tailer.read_new(), summary_path)
+        except KeyboardInterrupt:
+            print("\nĐang dừng Suricata...", file=sys.stderr)
+        except BaseException:
+            _stop_suricata(cfg)
+            raise
 
-    final_lines = tailer.read_new()
-    tail_line = tailer.flush_partial()
-    if tail_line is not None:
-        final_lines.append(tail_line)
-    if final_lines:
-        for alert in acc.update_batch(final_lines):  # alert ghi nốt lúc Suricata đóng file
-            print(_alert_line(alert))
+        state.set("stopping")
+        try:
+            stop_ok = _stop_suricata(cfg)
+        except KeyboardInterrupt:
+            stop_ok = False
+        state.mark_stop_time()
+        final_lines = tailer.read_new()  # alert và stats ghi nốt lúc Suricata đóng file
+        tail_line = tailer.flush_partial()
+        if tail_line is not None:
+            final_lines.append(tail_line)
+        _ingest(state, final_lines, summary_path)
+        if not eve.is_file():
+            state.set(message=f"Không thấy {eve}: phiên không có bằng chứng.")
 
-    summary = acc.snapshot(include_recent=True)
-    _write_summary_atomic(summary_path, summary)
-    print_stats(summary, eve)
-    print(f"Đã lưu: {summary_path}")
-    return 0 if stop_ok else 1
+        manifest = save_live_results(cfg, state, eve, stop_ok=stop_ok)
+        report = cfg.out_dir / "report.html"
+        state.set("stopped", out_dir=str(cfg.out_dir), report=str(report) if report.is_file() else None)
+
+        print_stats(state.summary(), eve)
+        print(f"\nKết quả đã lưu: {cfg.out_dir}")
+        if report.is_file():
+            print(f"Báo cáo: {report}")
+        if not manifest["valid"]:
+            print("CẢNH BÁO: phiên chưa đủ tin cậy (xem manifest.json: stop_ok, engine_stats_seen, "
+                  "parser_errors, alert_count_check).", file=sys.stderr)
+        if web is not None:
+            time.sleep(min(2 * cfg.refresh, 3))  # cho dashboard nhận bản chụp cuối "Đã dừng"
+        return 0 if manifest["valid"] else 1
+    finally:
+        if web is not None:
+            web.stop()

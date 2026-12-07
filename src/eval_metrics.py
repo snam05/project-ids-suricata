@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / "config/suricata.yaml"
 _SID_RE = re.compile(r"\bsid\s*:\s*(\d+)\s*;")
+_MSG_RE = re.compile(r'\bmsg\s*:\s*"((?:[^"\\]|\\.)*)"\s*;')
 
 
 def _rule_files(config: Path) -> list[Path]:
@@ -58,6 +59,55 @@ def load_sids(config: Path | str = DEFAULT_CONFIG) -> frozenset[int]:
 
 def configured_sids() -> frozenset[int]:
     return load_sids(DEFAULT_CONFIG)
+
+
+@lru_cache(maxsize=None)
+def load_rule_messages(config: Path | str = DEFAULT_CONFIG) -> dict[int, str]:
+    """SID -> msg của các luật trong rule-files (để hiển thị cả SID chưa có alert)."""
+    messages: dict[int, str] = {}
+    for path in _rule_files(Path(config)):
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            sid, msg = _SID_RE.search(line), _MSG_RE.search(line)
+            if sid:
+                messages[int(sid.group(1))] = msg.group(1).replace('\\"', '"') if msg else ""
+    return messages
+
+
+def _nested_int(obj, *path: str) -> int | None:
+    for key in path:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj if type(obj) is int else None
+
+
+def engine_summary(stats: dict | None, previous: dict | None = None) -> dict | None:
+    """Số liệu engine từ object stats của Suricata. Thiếu trường -> None (N/A), không phải 0.
+
+    pkts_per_sec tính từ hai sự kiện stats liên tiếp (previous là engine_summary trước đó).
+    """
+    if not isinstance(stats, dict):
+        return None
+    packets = _nested_int(stats, "capture", "kernel_packets")
+    drops = _nested_int(stats, "capture", "kernel_drops")
+    summary = {
+        "uptime": _nested_int(stats, "uptime"),
+        "kernel_packets": packets,
+        "kernel_drops": drops,
+        "drop_pct": drops / packets * 100 if packets and drops is not None else None,
+        "decoder_pkts": _nested_int(stats, "decoder", "pkts"),
+        "decoder_bytes": _nested_int(stats, "decoder", "bytes"),
+        "flows": _nested_int(stats, "flow", "total"),
+        "pkts_per_sec": None,
+    }
+    if previous and summary["uptime"] is not None and previous.get("uptime") is not None:
+        d_up = summary["uptime"] - previous["uptime"]
+        if d_up > 0 and summary["decoder_pkts"] is not None and previous.get("decoder_pkts") is not None:
+            summary["pkts_per_sec"] = (summary["decoder_pkts"] - previous["decoder_pkts"]) / d_up
+    return summary
 
 
 @dataclass(frozen=True)
@@ -140,6 +190,8 @@ class LiveMetricsAccumulator:
         self.parser_errors: int = 0
         self.last_stats: dict | None = None
         self.recent_alerts: deque[dict] = deque(maxlen=self._max_recent_alerts)
+        self.per_second: Counter[int] = Counter()  # epoch giây (theo timestamp alert) -> số alert
+        self.engine: dict | None = None
 
     def update_line(self, parsed_line: "ParsedLine") -> bool:
         """Cập nhật bộ đếm từ một ParsedLine. Trả True nếu dòng có alert mới."""
@@ -152,6 +204,7 @@ class LiveMetricsAccumulator:
             self.event_counts[parsed_line.event_type] += 1
         if parsed_line.stats is not None:
             self.last_stats = parsed_line.stats
+            self.engine = engine_summary(parsed_line.stats, self.engine)
 
         alert = parsed_line.alert
         if alert is None:
@@ -164,6 +217,7 @@ class LiveMetricsAccumulator:
         self.by_pair[f"{alert.src_ip} -> {alert.dest_ip}"] += 1
 
         ts_dt = alert.parsed_timestamp
+        self.per_second[int(ts_dt.timestamp())] += 1
         if self._first_dt is None or ts_dt < self._first_dt:
             self._first_dt = ts_dt
             self.first_alert = alert.timestamp
@@ -201,3 +255,21 @@ class LiveMetricsAccumulator:
         if include_recent:
             data["recent_alerts"] = list(self.recent_alerts)
         return data
+
+    def timeline(self, end: int, seconds: int = 300) -> list[int]:
+        """Số alert mỗi giây trong `seconds` giây kết thúc tại epoch `end` (điền 0)."""
+        return [self.per_second.get(end - seconds + 1 + i, 0) for i in range(seconds)]
+
+    def per_minute(self, start: int, end: int, max_buckets: int = 24 * 60) -> list[tuple[int, int]]:
+        """(epoch đầu phút, số alert) từ start đến end, mở rộng để chứa mọi alert.
+
+        Nếu khoảng quá dài (timestamp alert lệch xa phiên) thì chỉ giữ phút có alert.
+        """
+        minutes: Counter[int] = Counter()
+        for sec, n in self.per_second.items():
+            minutes[sec - sec % 60] += n
+        lo, hi = start - start % 60, end - end % 60
+        if minutes:
+            lo, hi = min(lo, min(minutes)), max(hi, max(minutes))
+        keys = sorted(minutes) if (hi - lo) // 60 + 1 > max_buckets else range(lo, hi + 60, 60)
+        return [(k, minutes.get(k, 0)) for k in keys]
