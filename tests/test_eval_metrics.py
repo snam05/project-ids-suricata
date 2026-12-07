@@ -1,7 +1,12 @@
 """Kiểm tra logic tập SID; mock không được dùng làm kết quả lab."""
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
-from src.eval_metrics import evaluate_case, aggregate_metrics
+from src.eval_metrics import LiveMetricsAccumulator, aggregate_metrics, evaluate_case
+from src.eve_parser import EveTailer, parse_eve
+from src.live import summarize_eve
 from src.main import parse_sids
 
 # Cố định nhóm 4 SID gốc để các con số TP/FP/TN/FN không đổi khi local.rules có thêm luật.
@@ -74,3 +79,80 @@ class EvaluationTests(unittest.TestCase):
         for value in ("1;", "zero", "0", "1;;2"):
             with self.assertRaises(ValueError):
                 parse_sids(value)
+
+
+class LiveMetricsAccumulatorTests(unittest.TestCase):
+    def _eve_line(self, event_type: str, ts: str, **extra) -> str:
+        payload = {"timestamp": ts, "event_type": event_type, **extra}
+        return json.dumps(payload)
+
+    def test_incremental_accumulation_matches_summarize_eve_and_bounds_recent_alerts(self):
+        lines = [
+            self._eve_line(
+                "alert", "2026-12-06T10:00:01+0700",
+                src_ip="10.10.10.10", dest_ip="10.10.10.20", dest_port=80,
+                alert={"signature_id": 1000001, "signature": "URI marker"},
+            ),
+            self._eve_line(
+                "http", "2026-12-06T10:00:01+0700",
+                src_ip="10.10.10.10", dest_ip="10.10.10.20",
+            ),
+            self._eve_line(
+                "alert", "2026-12-06T10:00:03+0700",
+                src_ip="10.10.10.10", dest_ip="10.10.10.20", dest_port=80,
+                alert={"signature_id": 1000002, "signature": "UA marker"},
+            ),
+            self._eve_line(
+                "alert", "2026-12-06T10:00:02+0700",
+                src_ip="10.10.10.15", dest_ip="10.10.10.20", dest_port=80,
+                alert={"signature_id": 1000001, "signature": "URI marker"},
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            eve_path = Path(directory) / "eve.json"
+            eve_path.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")
+
+            tailer = EveTailer(eve_path)
+            acc = LiveMetricsAccumulator(max_recent_alerts=2)
+            alerts1 = acc.update_batch(tailer.read_new())
+            self.assertEqual(len(alerts1), 1)
+            snap1 = acc.snapshot(include_recent=True)
+            self.assertEqual(snap1["alert_count"], 1)
+            self.assertEqual(snap1["by_sid"], [{"sid": 1000001, "count": 1, "signature": "URI marker"}])
+            self.assertEqual(snap1["by_pair"], {"10.10.10.10 -> 10.10.10.20": 1})
+            self.assertEqual(len(snap1["recent_alerts"]), 1)
+
+            with eve_path.open("a", encoding="utf-8") as stream:
+                stream.write("\n".join(lines[2:]) + "\nbad-json-line\n")
+
+            alerts2 = acc.update_batch(tailer.read_new())
+            self.assertEqual(len(alerts2), 2)
+            snap2 = acc.snapshot(include_recent=True)
+            self.assertEqual(snap2["alert_count"], 3)
+            self.assertEqual(snap2["line_count"], 5)
+            self.assertEqual(snap2["parser_errors"], 1)
+            self.assertEqual(snap2["first_alert"], "2026-12-06T10:00:01+0700")
+            self.assertEqual(snap2["last_alert"], "2026-12-06T10:00:03+0700")
+            self.assertEqual(snap2["by_sid"], [
+                {"sid": 1000001, "count": 2, "signature": "URI marker"},
+                {"sid": 1000002, "count": 1, "signature": "UA marker"},
+            ])
+            self.assertEqual(snap2["by_pair"], {
+                "10.10.10.10 -> 10.10.10.20": 2,
+                "10.10.10.15 -> 10.10.10.20": 1,
+            })
+            self.assertEqual(snap2["event_counts"], {"alert": 3, "http": 1})
+            self.assertEqual([a["sid"] for a in snap2["recent_alerts"]], [1000002, 1000001])
+
+            # Đối chiếu schema và số liệu với summarize_eve(parse_eve)
+            expected = summarize_eve(parse_eve(eve_path))
+            self.assertEqual(acc.snapshot(include_recent=False), expected)
+
+            acc.reset()
+            self.assertEqual(acc.snapshot()["alert_count"], 0)
+            self.assertEqual(acc.snapshot()["line_count"], 0)
+
+    def test_invalid_max_recent_alerts_raises(self):
+        for bad in (-1, True, "10"):
+            with self.assertRaises(ValueError):
+                LiveMetricsAccumulator(max_recent_alerts=bad)

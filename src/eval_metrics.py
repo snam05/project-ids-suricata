@@ -1,15 +1,20 @@
-"""Phép đánh giá tập SID và ma trận theo ca–SID (đã có unit test).
+"""Phép đánh giá tập SID, ma trận theo ca–SID và bộ cộng dồn thống kê live real-time.
 
-Input: SID kỳ vọng, SID quan sát; ngữ cảnh và kết luận xác minh của runner.
-Output: CaseResult; aggregate_metrics trả dict để sau này ghi metrics.json.
-TODO: kiểm chứng manifest/PCAP/hash/exit code thực tế; đọc/ghi results.csv;
-chống trùng ca–lượt; tách mode live/offline trước khi tổng hợp.
-Các cờ True là kết luận từ bước xác minh, không phải mặc định tự suy ra.
+Input:
+- Offline: SID kỳ vọng, SID quan sát; ngữ cảnh và kết luận xác minh của runner.
+- Live: các dòng ParsedLine đọc nối tiếp từ EveTailer.
+Output: CaseResult, aggregate_metrics (offline) và LiveMetricsAccumulator.snapshot() (live).
+Các cờ True ở offline là kết luận từ bước xác minh, không phải mặc định tự suy ra.
 """
 import re
+from collections import Counter, deque
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .eve_parser import Alert, ParsedLine
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / "config/suricata.yaml"
@@ -104,3 +109,95 @@ def aggregate_metrics(results: list[CaseResult]) -> dict:
         bucket["recall"] = bucket["TP"] / (bucket["TP"] + bucket["FN"]) if bucket["TP"] + bucket["FN"] else None
     # JSON null = N/A; renderer phải hiển thị N/A, không đổi thành 0.
     return {"case_counts": counts, "overall": totals, "per_sid": per_sid}
+
+
+class LiveMetricsAccumulator:
+    """Bộ cộng dồn thống kê real-time O(1) mỗi dòng cho chế độ Live / Web Live.
+
+    Duy trì tổng số alert, số alert theo SID, theo cặp IP (`src_ip -> dest_ip`),
+    mốc thời gian alert đầu/cuối, đếm sự kiện EVE, số dòng lỗi và danh sách
+    các cảnh báo gần nhất mà không cần đọc lại toàn bộ `eve.json`.
+    """
+
+    def __init__(self, *, max_recent_alerts: int = 100) -> None:
+        if type(max_recent_alerts) is not int or max_recent_alerts < 0:
+            raise ValueError("max_recent_alerts phải là số nguyên >= 0")
+        self._max_recent_alerts = max_recent_alerts
+        self.reset()
+
+    def reset(self) -> None:
+        """Đặt lại toàn bộ bộ đếm thống kê về trạng thái rỗng."""
+        self.alert_count: int = 0
+        self.by_sid: Counter[int] = Counter()
+        self._signatures: dict[int, str | None] = {}
+        self.by_pair: Counter[str] = Counter()
+        self.first_alert: str | None = None
+        self.last_alert: str | None = None
+        self._first_dt = None
+        self._last_dt = None
+        self.event_counts: Counter[str] = Counter()
+        self.line_count: int = 0
+        self.parser_errors: int = 0
+        self.last_stats: dict | None = None
+        self.recent_alerts: deque[dict] = deque(maxlen=self._max_recent_alerts)
+
+    def update_line(self, parsed_line: "ParsedLine") -> bool:
+        """Cập nhật bộ đếm từ một ParsedLine. Trả True nếu dòng có alert mới."""
+        self.line_count += 1
+        if parsed_line.error is not None:
+            self.parser_errors += 1
+            return False
+
+        if parsed_line.event_type:
+            self.event_counts[parsed_line.event_type] += 1
+        if parsed_line.stats is not None:
+            self.last_stats = parsed_line.stats
+
+        alert = parsed_line.alert
+        if alert is None:
+            return False
+
+        self.alert_count += 1
+        self.by_sid[alert.sid] += 1
+        if alert.sid not in self._signatures or (self._signatures[alert.sid] is None and alert.signature is not None):
+            self._signatures[alert.sid] = alert.signature
+        self.by_pair[f"{alert.src_ip} -> {alert.dest_ip}"] += 1
+
+        ts_dt = alert.parsed_timestamp
+        if self._first_dt is None or ts_dt < self._first_dt:
+            self._first_dt = ts_dt
+            self.first_alert = alert.timestamp
+        if self._last_dt is None or ts_dt > self._last_dt:
+            self._last_dt = ts_dt
+            self.last_alert = alert.timestamp
+
+        if self._max_recent_alerts > 0:
+            self.recent_alerts.append(alert.to_dict())
+        return True
+
+    def update_batch(self, lines: list["ParsedLine"]) -> list["Alert"]:
+        """Cập nhật hàng loạt ParsedLine mới và trả danh sách Alert phát sinh trong đợt."""
+        new_alerts: list["Alert"] = []
+        for line in lines:
+            if self.update_line(line) and line.alert is not None:
+                new_alerts.append(line.alert)
+        return new_alerts
+
+    def snapshot(self, *, include_recent: bool = False) -> dict:
+        """Trả bản chụp thống kê dạng dict JSON đồng nhất với `summarize_eve`."""
+        data = {
+            "alert_count": self.alert_count,
+            "by_sid": [
+                {"sid": sid, "count": count, "signature": self._signatures.get(sid)}
+                for sid, count in sorted(self.by_sid.items())
+            ],
+            "by_pair": dict(self.by_pair.most_common()),
+            "first_alert": self.first_alert,
+            "last_alert": self.last_alert,
+            "event_counts": dict(self.event_counts),
+            "line_count": self.line_count,
+            "parser_errors": self.parser_errors,
+        }
+        if include_recent:
+            data["recent_alerts"] = list(self.recent_alerts)
+        return data
