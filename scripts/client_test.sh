@@ -21,7 +21,8 @@ esac
 for tool in curl dig nmap nc; do
   command -v "$tool" >/dev/null || die "Thiếu $tool. Cài: sudo apt install -y curl dnsutils nmap netcat-openbsd"
 done
-if ! ip -4 -o addr show | grep -qw "$client_ip"; then
+addrs=$(ip -4 -o addr show 2>/dev/null)
+if ! grep -qwF -- "$client_ip" <<<"$addrs"; then
   printf 'CẢNH BÁO: máy này không có IP %s; luật chỉ bắt traffic từ %s nên sẽ không có alert.\n' \
     "$client_ip" "$client_ip" >&2
 fi
@@ -74,6 +75,8 @@ cat <<EOF
 Đã gửi xong. Kỳ vọng trên dashboard (http://$server:8080/):
   - Tổng alert = 11, SID đã kích hoạt = 11 / 11 (mỗi SID đúng 1 alert)
   - Theo cặp IP: $client_ip -> $server x11
-Chạy lại thì chờ khoảng 1 phút: luật ngưỡng 1000004/1000106/1000107 chỉ báo một lần mỗi
-cửa sổ (10/60/30 giây). Sau Ctrl+C trên Server: alerts.csv có 11 dòng, manifest.json "valid": true.
+Con số 11 chỉ đúng với một phiên live mới: alert cộng dồn trong cả phiên. Muốn kiểm lại,
+Ctrl+C trên Server, mở phiên live mới và chờ khoảng 1 phút cho hết cửa sổ ngưỡng của
+1000004/1000106/1000107 (10/60/30 giây).
+Sau Ctrl+C trên Server: alerts.csv có 11 dòng, manifest.json "valid": true.
 EOF

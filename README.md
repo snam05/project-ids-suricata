@@ -35,9 +35,12 @@ repo, giữ default gateway) và một adapter **Internal Network `ids-lab`** ma
 | Server | `10.10.10.20/24` | chạy nginx (TCP 80), bind9 (UDP 53, zone `ids.test`), **Suricata 8.0.3**, `main.py`, dashboard (TCP 8080) |
 
 Các địa chỉ này được khai báo trong `config/suricata.yaml` (`HOME_NET`, `LAB_CLIENT`,
-`LAB_SERVER`), `config/nginx.conf`, `config/bind/` và cột `target_ip` của `tests/tests.csv`.
+`LAB_SERVER`), `config/nginx.conf`, `config/bind/`, cột `target_ip` của `tests/tests.csv`,
+`CLIENT_IP` trong `tests/pcaps/gen_pcaps.py`, giá trị mặc định `--client-ip` trong
+`src/main.py` và hai biến `server`, `client_ip` trong `scripts/client_test.sh`.
 Luật chỉ bắt traffic **từ `10.10.10.10` tới `10.10.10.20`**: request gửi từ máy khác sẽ
-không sinh alert. Nếu đổi IP lab, sửa đồng bộ tất cả các chỗ trên.
+không sinh alert. Nếu đổi IP lab, sửa đồng bộ tất cả các chỗ trên rồi sinh lại PCAP
+(`gen_pcaps.py`) và commit.
 
 Dịch vụ lab trên Server:
 
@@ -70,9 +73,19 @@ bằng tài khoản thường (không dùng `root`); các script tự gọi `sud
 sudo apt install -y curl dnsutils nmap netcat-openbsd
 ```
 
-Client cần tới được Server qua mạng lab ở TCP 80, UDP 53, TCP 8000–8019, TCP 22 và TCP 2222
-(cổng đóng cũng được: luật SYN chỉ đếm gói SYN gửi đi), và TCP 8080 nếu xem dashboard từ
-Client.
+Client **không cần clone repo**. Chỉ cần chép thủ công một file `scripts/client_test.sh` từ
+Server sang Client (bằng `scp`, thư mục chia sẻ của VirtualBox, USB hoặc dán nội dung vào
+file mới), ví dụ chạy trên Client khi Server có SSH:
+
+```bash
+scp USER@10.10.10.20:project-ids-suricata/scripts/client_test.sh ~/
+chmod +x ~/client_test.sh
+```
+
+Chép lại file này mỗi khi Server cập nhật repo có thay đổi luật hoặc script.
+
+Client cần tới được Server qua mạng lab ở TCP 80, UDP 53, TCP 8000–8019 và TCP 22 (cổng
+đóng cũng được: luật SYN chỉ đếm gói SYN gửi đi), và TCP 8080 nếu xem dashboard từ Client.
 
 ## Bắt đầu nhanh
 
@@ -98,6 +111,9 @@ và không chạy từ thư mục khác (lỗi `No module named 'src'`).
 
 Ở cả hai chế độ, `main.py` tự kiểm tra và **bật** nginx, bind9 của lab trước khi chạy, rồi
 **tắt** khi xong nếu chính nó đã bật (xem [nginx và bind9 tự động](#nginx-và-bind9-tự-động)).
+Offline chỉ phát lại PCAP nên thực ra không cần hai dịch vụ này, nhưng mặc định vẫn bật: máy
+chưa cài nginx/bind9, cổng 80/53 bị chiếm hoặc không có `sudo` sẽ làm offline dừng với mã
+`2`. Khi đó chạy `./main.py --mode offline --no-lab`.
 
 Xem trước, không cần Suricata hay mạng:
 
@@ -119,9 +135,10 @@ Xem trước, không cần Suricata hay mạng:
 
 `main.py` làm lần lượt:
 
-1. Bật nginx, bind9 của lab (bỏ qua nếu đã chạy sẵn).
+1. Bật nginx, bind9 của lab (bỏ qua nếu đã chạy sẵn hoặc có `--no-lab`).
 2. Đọc `tests/tests.csv`, chọn ca theo `--tests`. SID hợp lệ lấy từ các `rule-files` của
-   `config/suricata.yaml`.
+   `config/suricata.yaml` **trong thư mục làm việc** (chưa commit cũng tính), còn Suricata
+   chạy luật của commit `HEAD` (bước 3): sửa luật thì commit trước khi chạy.
 3. Tìm đúng một file `tests/pcaps/<Tnn>_*.pcap` cho mỗi ca, gọi `scripts/run_offline.sh`.
    Script chạy **một tiến trình Suricata riêng cho từng PCAP** (trạng thái threshold không
    rò sang ca khác) bằng config và rules lấy từ commit `HEAD`.
@@ -161,7 +178,7 @@ curl --noproxy '*' http://10.10.10.20/ids-demo-check
 dig @10.10.10.20 alert.ids.test
 ```
 
-`main.py` mở dashboard, bật nginx và bind9, gọi `scripts/run_live.sh start` (Suricata chạy
+`main.py` bật nginx và bind9, mở dashboard, gọi `scripts/run_live.sh start` (Suricata chạy
 nền bằng unit systemd tạm `suricata-ids-lab.service`), rồi mỗi `--refresh` giây (mặc định 1)
 đọc **phần mới** của `eve.json` (kiểu `tail -f`, `EveTailer` trong `src/eve_parser.py`) và in
 từng alert:
@@ -184,8 +201,10 @@ Mở URL in ra bằng trình duyệt trên máy trong mạng lab (ví dụ Clien
 - biểu đồ alert mỗi giây trong 5 phút gần nhất;
 - bảng theo SID (đủ 11 luật, luật chưa có alert hiện 0), top cặp IP, alert mới nhất.
 
-Khi phiên dừng, trang hiện đường dẫn kết quả và link **Mở báo cáo**. Webserver chỉ đọc và
-**không có đăng nhập**: chỉ dùng trong mạng lab.
+Khi phiên dừng, trang hiện đường dẫn kết quả và link **Mở báo cáo**, nhưng webserver chỉ còn
+chạy thêm khoảng 2–3 giây rồi tắt cùng `main.py`: sau đó link không mở được nữa, hãy mở file
+`results/suite_live_<giờ>/report.html` trên Server (hoặc chép về máy khác). Webserver chỉ đọc
+và **không có đăng nhập**: chỉ dùng trong mạng lab.
 
 | Nhu cầu | Cách làm |
 | --- | --- |
@@ -193,16 +212,17 @@ Khi phiên dừng, trang hiện đường dẫn kết quả và link **Mở báo
 | Chỉ xem trên Server / qua SSH | `--web-host 127.0.0.1`, rồi `ssh -L 8080:127.0.0.1:8080 user@server` |
 | Cổng 8080 bận | `--web-port 8081` |
 | Không cần web | `--no-web` |
-| Lấy dữ liệu bằng script | `GET /api/snapshot` (JSON), `GET /events` (SSE), `GET /report` (sau khi dừng) |
+| Lấy dữ liệu bằng script | `GET /api/snapshot` (JSON), `GET /events` (SSE) trong lúc phiên chạy; báo cáo cuối đọc từ file `report.html` |
 
 Lưu ý: nếu xem dashboard từ Client qua mạng lab, kết nối tới cổng 8080 cũng đi qua cảm biến
 (có trong sự kiện `flow`) nhưng không khớp luật nào.
 
 ### Dừng phiên và kết quả
 
-Bấm `Ctrl+C` trên Server. `main.py` dừng Suricata, đọc nốt các dòng ghi lúc đóng file, in
-bảng thống kê, lưu kết quả vào `results/suite_live_<giờ>/` (không ghi đè; đổi bằng `--out`),
-rồi tắt nginx/bind9 nếu chính nó đã bật:
+Bấm `Ctrl+C` trên Server. `main.py` dừng Suricata, đọc nốt các dòng ghi lúc đóng file, lưu
+kết quả vào `results/suite_live_<giờ>/` (không ghi đè; đổi bằng `--out`), in bảng thống kê,
+đợi 2–3 giây cho dashboard nhận trạng thái "Đã dừng" rồi tắt webserver, cuối cùng tắt
+nginx/bind9 nếu chính nó đã bật:
 
 ```text
 results/suite_live_<giờ>/
@@ -214,8 +234,9 @@ results/suite_live_<giờ>/
 ```
 
 Live không có SID kỳ vọng nên báo cáo là **thống kê quan sát**, không có PASS/FAIL hay
-TP/FP. `manifest.json` có `valid=true` khi: dừng sạch (`stop_ok`), `eve.json` có sự kiện
-`stats` (`engine_stats_seen`), không có dòng lỗi (`parser_errors=0`) và số alert đọc tăng dần
+TP/FP. `manifest.json` có `valid=true` khi: dừng sạch (`stop_ok`), đọc được bản sao
+`eve.json` trong `evidence/` (`evidence_complete`), `eve.json` có sự kiện `stats`
+(`engine_stats_seen`), không có dòng lỗi (`parser_errors=0`) và số alert đọc tăng dần
 khớp số alert đọc lại toàn file (`alert_count_check`); thiếu điều kiện nào thì báo cáo hiện
 cảnh báo. Mã thoát `0` khi `valid`, `1` nếu không. Phiên rất ngắn (dưới ~8 giây) có thể
 chưa có sự kiện `stats`.
@@ -223,17 +244,28 @@ chưa có sự kiện `stats`.
 ## Gửi traffic thử từ Client
 
 Chạy trên **Client `10.10.10.10`** trong lúc Server đang chạy live. Cách nhanh nhất là
-chạy script gửi đủ 11 luật, mỗi luật kích hoạt đúng một lần:
+chạy script gửi đủ 11 luật, mỗi luật kích hoạt đúng một lần. Script đã được chép thủ công
+sang Client (xem [Chuẩn bị Server và Client](#chuẩn-bị-server-và-client)):
 
 ```bash
-scripts/client_test.sh              # mặc định Server 10.10.10.20; hỏi sudo cho nmap -sS
+~/client_test.sh                    # gửi tới 10.10.10.20; hỏi sudo cho nmap -sS
 ```
 
-**Thành công** khi dashboard hiện **Tổng alert = 11**, **SID đã kích hoạt = 11 / 11** (mỗi
-SID đúng 1 alert) và cặp IP `10.10.10.10 -> 10.10.10.20  x11`; sau `Ctrl+C` trên Server,
-`alerts.csv` có 11 dòng dữ liệu và `manifest.json` có `"valid": true`. Thiếu alert ở
-1000004/1000106/1000107 khi chạy lại liên tiếp là do cửa sổ ngưỡng chưa hết: chờ khoảng 1
-phút. Thừa alert thường do `dig` gửi lại khi bind9 không trả lời hoặc chạy script hai lần.
+Tham số `IP_SERVER` của script không đổi được luật: luật chỉ khớp `10.10.10.10 ->
+10.10.10.20` cố định trong `config/suricata.yaml`, gửi tới IP khác sẽ không có alert.
+
+**Thành công** khi dashboard của **một phiên live mới** hiện **Tổng alert = 11**, **SID đã
+kích hoạt = 11 / 11** (mỗi SID đúng 1 alert) và cặp IP `10.10.10.10 -> 10.10.10.20  x11`; sau
+`Ctrl+C` trên Server, `alerts.csv` có 11 dòng dữ liệu và `manifest.json` có `"valid": true`.
+
+- Số alert **cộng dồn trong cả phiên**: chạy script lần hai trong cùng phiên sẽ thấy 22 alert,
+  mỗi SID 2 (nếu đã hết cửa sổ ngưỡng). Muốn kiểm lại con số 11, `Ctrl+C` trên Server và mở
+  phiên live mới.
+- Thiếu alert ở 1000004/1000106/1000107 khi chạy lại liên tiếp là do cửa sổ ngưỡng
+  (10/60/30 giây) chưa hết: chờ khoảng 1 phút.
+- Thừa alert thường do trong phiên đã có traffic khác từ Client (lệnh `curl`/`dig` gõ tay,
+  `dig` không có `+tries=1` gửi lại tối đa 3 lần khi không có phản hồi) hoặc đã chạy script
+  trước đó.
 
 Từng lệnh riêng lẻ (`--noproxy '*'` để `curl` không đi qua proxy), mỗi lệnh tương ứng một ca
 dương trong `tests.csv`:
@@ -270,7 +302,9 @@ Ghi chú:
 
 `config/suricata.yaml` nạp `rules/local.rules` gồm **11 luật**, chia hai nhóm. Mọi ca và
 chỉ số dùng đúng tập SID đọc từ `rule-files`; thêm/bớt luật thì `--check` và ma trận tự cập
-nhật.
+nhật. Lưu ý `--check` và ma trận đọc file luật trong thư mục làm việc, còn Suricata chạy
+luật của commit `HEAD`: luật mới chưa commit sẽ có trong ma trận nhưng engine không nạp, ca
+tương ứng thành FAIL. Luôn **commit** thay đổi luật trước khi chạy.
 
 | SID | Nhóm | Phát hiện | Ngưỡng / điều kiện |
 | --- | --- | --- | --- |
@@ -374,8 +408,9 @@ Trước khi chạy, `main.py` kiểm tra hai unit `ids-lab-nginx.service` và `
 | --- | --- |
 | Cả hai đang chạy | giữ nguyên, **không** tắt khi xong |
 | Chưa chạy | gọi `scripts/start_lab.sh`, xong thì gọi `scripts/stop_lab.sh` |
-| `start_lab.sh` lỗi | dừng với mã `2` trước khi chạy Suricata |
-| Lỗi hoặc `Ctrl+C` giữa chừng | vẫn tắt nếu `main.py` là bên đã bật |
+| Chỉ một trong hai đang chạy | coi như chưa chạy: gọi `start_lab.sh`, xong thì `stop_lab.sh` tắt **cả hai**, kể cả dịch vụ đã chạy từ trước |
+| `start_lab.sh` lỗi | dừng với mã `2` trước khi chạy Suricata; **không** tự tắt phần đã bật được (ví dụ nginx lên nhưng bind9 lỗi thì nginx vẫn chạy): chạy `scripts/stop_lab.sh` để dọn |
+| Lỗi hoặc `Ctrl+C` khi Suricata đang chạy | vẫn tắt nếu `main.py` là bên đã bật |
 
 `start_lab.sh`/`stop_lab.sh` tự gọi `sudo`, có thể hỏi mật khẩu. `--no-lab` bỏ qua hoàn toàn
 (tự quản lý bằng script); `--keep-lab` bật nhưng để chạy sau khi xong. Service nginx và
@@ -398,7 +433,7 @@ bind9 mặc định của hệ thống bị tắt khi bật lab và không tự 
 | Alert hiện trễ trên dashboard | Suricata có thể buffer `eve.json`: kiểm tra `buffer-size` của `eve-log` |
 | `Cần đúng một PCAP Tnn_*.pcap` | kiểm tra `--pcap-dir`, mỗi ca đúng một file |
 | Ca bị INVALID | xem `r1/Tnn/manifest.json`: `traffic_check`, `engine_stats_seen`, `parser_errors` |
-| Live `valid=false` | xem `manifest.json` của phiên: `stop_ok`, `engine_stats_seen`, `parser_errors`, `alert_count_check`; lỗi engine: `sudo journalctl -u suricata-ids-lab.service -b` |
+| Live `valid=false` | xem `manifest.json` của phiên: `stop_ok`, `evidence_complete`, `engine_stats_seen`, `parser_errors`, `alert_count_check`; lỗi engine: `sudo journalctl -u suricata-ids-lab.service -b` |
 
 ## Script hỗ trợ
 
@@ -411,7 +446,7 @@ Suricata; chọn ca và đánh giá nằm ở `main.py`.
 | `scripts/start_lab.sh` / `stop_lab.sh` | bật/tắt nginx và bind9 bằng config trong `config/` |
 | `scripts/run_offline.sh PCAP...` | chạy một tiến trình Suricata cho từng PCAP, ghi `eve.json` |
 | `scripts/run_live.sh start IFACE\|stop\|status` | quản lý phiên Suricata live (unit tạm `suricata-ids-lab.service`) |
-| `scripts/client_test.sh [IP_SERVER]` | chạy **trên Client**: gửi traffic kích hoạt đủ 11 luật, kỳ vọng 11 alert |
+| `scripts/client_test.sh [IP_SERVER]` | chép thủ công sang Client rồi chạy **trên Client**: gửi traffic kích hoạt đủ 11 luật, kỳ vọng 11 alert trong một phiên live mới |
 
 `start_lab.sh` không sửa `/etc/nginx` hay `/etc/bind/named.conf`: nginx chạy
 `nginx -c config/nginx.conf` (unit `ids-lab-nginx.service`); bind9 chạy
