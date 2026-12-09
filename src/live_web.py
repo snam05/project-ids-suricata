@@ -142,6 +142,7 @@ class LiveWebServer:
 
     def __init__(self, state: LiveState, host: str = "0.0.0.0", port: int = 8080, refresh: float = 1.0):
         self.state, self.host, self.port, self.refresh = state, host, port, refresh
+        self.url_shown = ""  # URL in ra cho người dùng (IP lab thay cho 0.0.0.0)
         self._closing = threading.Event()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None

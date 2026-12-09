@@ -213,5 +213,55 @@ class ServeEndToEndTests(unittest.TestCase):
             self.assertEqual(len((out / "alerts.csv").read_text().splitlines()), 3)
 
 
+    def test_report_stays_available_during_linger(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            script = d / "run_live.sh"
+            script.write_text(FAKE_RUN_LIVE)
+            script.chmod(script.stat().st_mode | stat.S_IXUSR)
+            os.environ["FAKE_LIVE_DIR"] = str(d / "live_run")
+            self.addCleanup(os.environ.pop, "FAKE_LIVE_DIR", None)
+            cfg = Settings(mode="live", cases=[], runs=1, out_dir=d / "results" / "suite_live_y",
+                           stamp="y", client_ip=CLIENT, catalog=d, pcap_dir=d, run_offline=script,
+                           run_live=script, iface="lo", refresh=0.05, web_host="127.0.0.1", web_port=0,
+                           web_linger=1.5)
+            stop, box = threading.Event(), {}
+            import src.live as live_mod
+            original = live_mod.LiveWebServer
+
+            class Capture(original):
+                def start(self_inner):
+                    super().start()
+                    box["web"] = self_inner
+            live_mod.LiveWebServer = Capture
+            self.addCleanup(setattr, live_mod, "LiveWebServer", original)
+            out = io.StringIO()
+
+            def run():
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    box["rc"] = serve(cfg, stop)
+            thread = threading.Thread(target=run)
+            thread.start()
+            try:
+                deadline = time.time() + 5
+                while "web" not in box and time.time() < deadline:
+                    time.sleep(0.02)
+                base = box["web"].url()
+                stop.set()
+                while time.time() < deadline:
+                    if json.loads(get(base + "api/snapshot")[2])["status"] == "stopped":
+                        break
+                    time.sleep(0.05)
+                code, ctype, body = get(base + "report")  # vẫn mở sau khi đã dừng và lưu
+                self.assertEqual(code, 200)
+                self.assertIn("text/html", ctype)
+                self.assertTrue(thread.is_alive())
+            finally:
+                stop.set()
+                thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertIn("Ctrl+C để thoát ngay", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

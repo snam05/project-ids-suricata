@@ -108,12 +108,15 @@ và không chạy từ thư mục khác (lỗi `No module named 'src'`).
 | Theo dõi khi chạy | log tiến trình | alert trên terminal + dashboard web |
 | Kết quả | `results/suite_offline_<giờ>/` (PASS/FAIL/INVALID, precision/recall) | `results/suite_live_<giờ>/` (thống kê quan sát) |
 | Cần Client | không | có |
+| Cần nginx, bind9 | không | có, `main.py` tự bật/tắt |
 
-Ở cả hai chế độ, `main.py` tự kiểm tra và **bật** nginx, bind9 của lab trước khi chạy, rồi
-**tắt** khi xong nếu chính nó đã bật (xem [nginx và bind9 tự động](#nginx-và-bind9-tự-động)).
-Offline chỉ phát lại PCAP nên thực ra không cần hai dịch vụ này, nhưng mặc định vẫn bật: máy
-chưa cài nginx/bind9, cổng 80/53 bị chiếm hoặc không có `sudo` sẽ làm offline dừng với mã
-`2`. Khi đó chạy `./main.py --mode offline --no-lab`.
+Ở chế độ live, `main.py` tự kiểm tra và **bật** nginx, bind9 của lab trước khi chạy, rồi chỉ
+**tắt** dịch vụ chính nó đã bật (xem [nginx và bind9 tự động](#nginx-và-bind9-tự-động)).
+Offline chỉ phát lại PCAP nên không đụng tới hai dịch vụ này.
+
+Suricata luôn chạy config và luật của **commit `HEAD`**. Vì vậy `--mode offline` và
+`--mode live` **từ chối chạy** (mã `2`) khi `rules/` hoặc `config/suricata.yaml` còn thay đổi
+chưa commit; `--check` chỉ in cảnh báo.
 
 Xem trước, không cần Suricata hay mạng:
 
@@ -135,17 +138,15 @@ Xem trước, không cần Suricata hay mạng:
 
 `main.py` làm lần lượt:
 
-1. Bật nginx, bind9 của lab (bỏ qua nếu đã chạy sẵn hoặc có `--no-lab`).
+1. Kiểm tra `rules/` và `config/suricata.yaml` không có thay đổi chưa commit.
 2. Đọc `tests/tests.csv`, chọn ca theo `--tests`. SID hợp lệ lấy từ các `rule-files` của
-   `config/suricata.yaml` **trong thư mục làm việc** (chưa commit cũng tính), còn Suricata
-   chạy luật của commit `HEAD` (bước 3): sửa luật thì commit trước khi chạy.
+   `config/suricata.yaml`.
 3. Tìm đúng một file `tests/pcaps/<Tnn>_*.pcap` cho mỗi ca, gọi `scripts/run_offline.sh`.
    Script chạy **một tiến trình Suricata riêng cho từng PCAP** (trạng thái threshold không
    rò sang ca khác) bằng config và rules lấy từ commit `HEAD`.
 4. Chép bằng chứng từng ca vào `results/suite_offline_<giờ>/r<N>/<Tnn>/`.
 5. Đánh giá từng ca (xem [Đánh giá kết quả](#đánh-giá-kết-quả)), tổng hợp `results.csv`,
    `metrics.json`, `manifest.json`, `report.html`.
-6. Tắt nginx và bind9 nếu chính `main.py` đã bật.
 
 ```text
 results/suite_offline_<giờ>/
@@ -201,10 +202,10 @@ Mở URL in ra bằng trình duyệt trên máy trong mạng lab (ví dụ Clien
 - biểu đồ alert mỗi giây trong 5 phút gần nhất;
 - bảng theo SID (đủ 11 luật, luật chưa có alert hiện 0), top cặp IP, alert mới nhất.
 
-Khi phiên dừng, trang hiện đường dẫn kết quả và link **Mở báo cáo**, nhưng webserver chỉ còn
-chạy thêm khoảng 2–3 giây rồi tắt cùng `main.py`: sau đó link không mở được nữa, hãy mở file
-`results/suite_live_<giờ>/report.html` trên Server (hoặc chép về máy khác). Webserver chỉ đọc
-và **không có đăng nhập**: chỉ dùng trong mạng lab.
+Khi phiên dừng, trang hiện đường dẫn kết quả và link **Mở báo cáo**. Dashboard và báo cáo
+(`/report`) còn mở thêm **5 phút** (`--web-linger`, đổi được; `0` là thoát ngay), bấm `Ctrl+C`
+lần nữa để thoát sớm. Sau đó báo cáo vẫn có ở file `results/suite_live_<giờ>/report.html`.
+Webserver chỉ đọc và **không có đăng nhập**: chỉ dùng trong mạng lab.
 
 | Nhu cầu | Cách làm |
 | --- | --- |
@@ -212,7 +213,7 @@ và **không có đăng nhập**: chỉ dùng trong mạng lab.
 | Chỉ xem trên Server / qua SSH | `--web-host 127.0.0.1`, rồi `ssh -L 8080:127.0.0.1:8080 user@server` |
 | Cổng 8080 bận | `--web-port 8081` |
 | Không cần web | `--no-web` |
-| Lấy dữ liệu bằng script | `GET /api/snapshot` (JSON), `GET /events` (SSE) trong lúc phiên chạy; báo cáo cuối đọc từ file `report.html` |
+| Lấy dữ liệu bằng script | `GET /api/snapshot` (JSON), `GET /events` (SSE), `GET /report` (sau khi dừng, trong thời gian `--web-linger`) |
 
 Lưu ý: nếu xem dashboard từ Client qua mạng lab, kết nối tới cổng 8080 cũng đi qua cảm biến
 (có trong sự kiện `flow`) nhưng không khớp luật nào.
@@ -221,8 +222,8 @@ Lưu ý: nếu xem dashboard từ Client qua mạng lab, kết nối tới cổn
 
 Bấm `Ctrl+C` trên Server. `main.py` dừng Suricata, đọc nốt các dòng ghi lúc đóng file, lưu
 kết quả vào `results/suite_live_<giờ>/` (không ghi đè; đổi bằng `--out`), in bảng thống kê,
-đợi 2–3 giây cho dashboard nhận trạng thái "Đã dừng" rồi tắt webserver, cuối cùng tắt
-nginx/bind9 nếu chính nó đã bật:
+giữ dashboard và `/report` mở thêm `--web-linger` giây (mặc định 300; `Ctrl+C` lần nữa để
+thoát ngay), rồi tắt webserver và tắt nginx/bind9 mà chính nó đã bật:
 
 ```text
 results/suite_live_<giờ>/
@@ -302,9 +303,8 @@ Ghi chú:
 
 `config/suricata.yaml` nạp `rules/local.rules` gồm **11 luật**, chia hai nhóm. Mọi ca và
 chỉ số dùng đúng tập SID đọc từ `rule-files`; thêm/bớt luật thì `--check` và ma trận tự cập
-nhật. Lưu ý `--check` và ma trận đọc file luật trong thư mục làm việc, còn Suricata chạy
-luật của commit `HEAD`: luật mới chưa commit sẽ có trong ma trận nhưng engine không nạp, ca
-tương ứng thành FAIL. Luôn **commit** thay đổi luật trước khi chạy.
+nhật. Suricata chạy luật của commit `HEAD`, nên phải **commit** thay đổi luật trước khi
+chạy; `main.py` từ chối chạy offline/live nếu còn thay đổi chưa commit.
 
 | SID | Nhóm | Phát hiện | Ngưỡng / điều kiện |
 | --- | --- | --- | --- |
@@ -390,27 +390,29 @@ giới hạn trong dữ liệu lab.
 | `--refresh S` | live | giây giữa các lần đọc `eve.json` và cập nhật dashboard (mặc định 1) |
 | `--web-host HOST` | live | địa chỉ dashboard lắng nghe (mặc định `0.0.0.0`) |
 | `--web-port PORT` | live | cổng dashboard (mặc định `8080`) |
+| `--web-linger S` | live | số giây dashboard và `/report` còn mở sau khi dừng (mặc định 300, `0` thoát ngay) |
 | `--no-web` | live | không mở dashboard, chỉ in ra terminal |
 | `--out DIR` | offline, live | thư mục kết quả (mặc định `results/suite_<mode>_<giờ>/`, không ghi đè) |
 | `--client-ip IP` | offline, live | offline: IP Client để lọc alert; live: đoán IP Server in trong URL dashboard (mặc định `10.10.10.10`) |
 | `--no-report` | offline, live | không tạo `report.html` |
-| `--no-lab` | offline, live | không tự bật/tắt nginx và bind9 |
-| `--keep-lab` | offline, live | tự bật nginx/bind9 nhưng không tắt khi xong |
+| `--no-lab` | live | không tự bật/tắt nginx và bind9 |
+| `--keep-lab` | live | tự bật nginx/bind9 nhưng không tắt khi xong |
 | `--catalog FILE` | tất cả | dùng `tests.csv` khác (mặc định `tests/tests.csv`) |
 
 `--tests` và `--runs` bị từ chối với `--mode live` vì live không chạy bộ ca.
 
 ### nginx và bind9 tự động
 
-Trước khi chạy, `main.py` kiểm tra hai unit `ids-lab-nginx.service` và `ids-lab-bind9.service`:
+Chỉ ở chế độ live. Trước khi chạy, `main.py` kiểm tra hai unit `ids-lab-nginx.service` và
+`ids-lab-bind9.service`, và chỉ tắt **đúng unit chính nó đã bật**:
 
 | Tình huống | Hành vi |
 | --- | --- |
 | Cả hai đang chạy | giữ nguyên, **không** tắt khi xong |
-| Chưa chạy | gọi `scripts/start_lab.sh`, xong thì gọi `scripts/stop_lab.sh` |
-| Chỉ một trong hai đang chạy | coi như chưa chạy: gọi `start_lab.sh`, xong thì `stop_lab.sh` tắt **cả hai**, kể cả dịch vụ đã chạy từ trước |
-| `start_lab.sh` lỗi | dừng với mã `2` trước khi chạy Suricata; **không** tự tắt phần đã bật được (ví dụ nginx lên nhưng bind9 lỗi thì nginx vẫn chạy): chạy `scripts/stop_lab.sh` để dọn |
-| Lỗi hoặc `Ctrl+C` khi Suricata đang chạy | vẫn tắt nếu `main.py` là bên đã bật |
+| Chưa chạy | gọi `scripts/start_lab.sh`, xong thì `scripts/stop_lab.sh` tắt cả hai |
+| Chỉ một đang chạy | gọi `start_lab.sh` để bật unit còn thiếu, xong chỉ tắt unit đó; unit chạy từ trước để nguyên |
+| `start_lab.sh` lỗi | tắt lại unit vừa bật được (ví dụ nginx lên nhưng bind9 lỗi thì tắt nginx), dừng với mã `2` trước khi chạy Suricata |
+| Lỗi hoặc `Ctrl+C` khi Suricata đang chạy | vẫn tắt các unit `main.py` đã bật |
 
 `start_lab.sh`/`stop_lab.sh` tự gọi `sudo`, có thể hỏi mật khẩu. `--no-lab` bỏ qua hoàn toàn
 (tự quản lý bằng script); `--keep-lab` bật nhưng để chạy sau khi xong. Service nginx và
@@ -423,6 +425,7 @@ bind9 mặc định của hệ thống bị tắt khi bật lab và không tự 
 | `No module named 'src'` | chạy từ thư mục gốc repo, dùng `./main.py` hoặc `python3 -m src.main` |
 | `./main.py: Permission denied` | `git pull` (file đã có quyền thực thi) hoặc `chmod +x main.py` |
 | `Cần cài Suricata trên Server` | cài Suricata 8.0.3, kiểm tra `suricata -V` |
+| `luật/config chưa commit (...)` | `git add rules config/suricata.yaml && git commit`, hoặc `git restore` để bỏ thay đổi; Suricata chỉ chạy luật của `HEAD` |
 | `Không bật được nginx/bind9 của lab` | xem thông báo của `start_lab.sh` ngay phía trên (thiếu gói, config lỗi, cổng 80/53 bị chiếm); chạy `scripts/start_lab.sh` riêng để xem chi tiết |
 | `Service Suricata mặc định đang chạy` | `sudo systemctl disable --now suricata` |
 | `Đang có phiên live` | `./scripts/run_live.sh stop`, rồi chạy lại |
@@ -443,7 +446,7 @@ Suricata; chọn ca và đánh giá nằm ở `main.py`.
 | Script | Việc làm |
 | --- | --- |
 | `scripts/update_repo.sh` | `git pull --ff-only origin main` và in commit hiện tại; `check` chỉ kiểm tra clone sạch, đúng `main`, khớp `origin/main` |
-| `scripts/start_lab.sh` / `stop_lab.sh` | bật/tắt nginx và bind9 bằng config trong `config/` |
+| `scripts/start_lab.sh` / `stop_lab.sh [UNIT...]` | bật/tắt nginx và bind9 bằng config trong `config/`; `stop_lab.sh` không tham số tắt cả hai, có tên unit thì chỉ tắt unit đó |
 | `scripts/run_offline.sh PCAP...` | chạy một tiến trình Suricata cho từng PCAP, ghi `eve.json` |
 | `scripts/run_live.sh start IFACE\|stop\|status` | quản lý phiên Suricata live (unit tạm `suricata-ids-lab.service`) |
 | `scripts/client_test.sh [IP_SERVER]` | chép thủ công sang Client rồi chạy **trên Client**: gửi traffic kích hoạt đủ 11 luật, kỳ vọng 11 alert trong một phiên live mới |
@@ -529,6 +532,7 @@ project-ids-suricata/
 │   ├── test_eve_parser.py  # Unit test parser, tailer và báo cáo (dữ liệu giả)
 │   ├── test_eval_metrics.py # Unit test so sánh SID, chỉ số, accumulator live
 │   ├── test_live_web.py    # Test live: dashboard, SSE, lưu kết quả (script giả)
+│   ├── test_main_lab.py    # Test bật/tắt nginx/bind9, chặn luật chưa commit (giả lập)
 │   └── fixtures/           # Dữ liệu giả để thử code, không phải số liệu lab
 └── results/                # Kết quả từng lần chạy; không đưa lên Git
 ```

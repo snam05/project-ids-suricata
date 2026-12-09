@@ -9,8 +9,12 @@ có đúng ca thử (pcap_check), đọc eve.json (eve_parser), đánh giá (eva
 results.csv, metrics.json, manifest.json và report.html vào results/suite_offline_<giờ>/.
 INVALID nghĩa là bằng chứng không đủ tin cậy, khác FAIL (luật phát hiện sai).
 
-Cả hai chế độ tự kiểm tra và bật nginx/bind9 của lab trước khi chạy, tắt sau khi xong
-(scripts/start_lab.sh, stop_lab.sh); xem --no-lab và --keep-lab.
+Suricata chạy config và luật của commit HEAD, nên offline/live từ chối chạy khi rules/ hoặc
+config/suricata.yaml còn thay đổi chưa commit (SID dùng để chấm phải khớp luật engine nạp).
+
+Live tự kiểm tra và bật nginx/bind9 của lab trước khi chạy, xong thì chỉ tắt dịch vụ chính
+nó đã bật (scripts/start_lab.sh, stop_lab.sh); xem --no-lab và --keep-lab. Offline chỉ phát
+lại PCAP nên không đụng tới nginx/bind9.
 
 Live (src/live.py) không dùng bộ ca: Suricata chạy trên Server, Client tự gửi request
 bằng curl/dig/nmap; Server đọc eve.json tăng dần, in alert và mở dashboard web
@@ -140,6 +144,7 @@ class Settings:
     web: bool = True
     web_host: str = "0.0.0.0"
     web_port: int = 8080
+    web_linger: float = 0.0
     report: bool = True
 
 
@@ -225,39 +230,55 @@ START_LAB = ROOT / "scripts/start_lab.sh"
 STOP_LAB = ROOT / "scripts/stop_lab.sh"
 
 
+def unit_active(unit: str) -> bool:
+    return subprocess.run(["systemctl", "is-active", "--quiet", unit]).returncode == 0
+
+
 def lab_active() -> bool:
     """True khi cả nginx và bind9 của lab (unit ids-lab-*) đều đang chạy."""
-    return all(subprocess.run(["systemctl", "is-active", "--quiet", unit]).returncode == 0
-               for unit in LAB_UNITS)
+    return all(unit_active(unit) for unit in LAB_UNITS)
 
 
 class LabServices:
     """Tự kiểm tra, bật nginx/bind9 trước khi chạy và tắt sau khi xong.
 
-    Chỉ tắt nếu chính main.py đã bật; nếu lab đã chạy sẵn thì để nguyên.
-    --no-lab bỏ qua toàn bộ, --keep-lab bật nhưng không tắt.
+    Chỉ tắt đúng unit mà chính main.py đã bật; unit đang chạy sẵn thì để nguyên. Nếu
+    start_lab.sh lỗi giữa chừng thì tắt lại phần đã bật được trước khi báo lỗi.
+    --no-lab bỏ qua toàn bộ, --keep-lab bật nhưng không tắt khi chạy xong.
     """
 
     def __init__(self, enabled: bool = True, keep: bool = False):
-        self.enabled, self.keep, self.started = enabled, keep, False
+        self.enabled, self.keep = enabled, keep
+        self.started: list[str] = []
 
     def __enter__(self):
         if not self.enabled:
             return self
-        if lab_active():
+        inactive = [unit for unit in LAB_UNITS if not unit_active(unit)]
+        if not inactive:
             print("[lab] nginx và bind9 đang chạy sẵn.", flush=True)
             return self
-        print("[lab] Bật nginx và bind9 bằng scripts/start_lab.sh ...", flush=True)
-        if subprocess.run([str(START_LAB)], cwd=ROOT).returncode != 0 or not lab_active():
+        print(f"[lab] Bật {', '.join(inactive)} bằng scripts/start_lab.sh ...", flush=True)
+        try:
+            ok = subprocess.run([str(START_LAB)], cwd=ROOT).returncode == 0
+        finally:
+            self.started = [unit for unit in inactive if unit_active(unit)]
+        if not ok or not lab_active():
+            self._stop_started()
             raise RunnerError("Không bật được nginx/bind9 của lab (xem thông báo ở trên)")
-        self.started = True
         return self
 
+    def _stop_started(self) -> None:
+        if not self.started:
+            return
+        print(f"[lab] Tắt {', '.join(self.started)} bằng scripts/stop_lab.sh ...", flush=True)
+        if subprocess.run([str(STOP_LAB), *self.started], cwd=ROOT).returncode != 0:
+            print("CẢNH BÁO: stop_lab.sh lỗi, nginx/bind9 có thể còn chạy.", file=sys.stderr)
+        self.started = []
+
     def __exit__(self, *exc):
-        if self.started and not self.keep:
-            print("[lab] Tắt nginx và bind9 bằng scripts/stop_lab.sh ...", flush=True)
-            if subprocess.run([str(STOP_LAB)], cwd=ROOT).returncode != 0:
-                print("CẢNH BÁO: stop_lab.sh lỗi, nginx/bind9 có thể còn chạy.", file=sys.stderr)
+        if not self.keep:
+            self._stop_started()
         return False
 
 
@@ -366,6 +387,22 @@ def run_suite(cfg: Settings, report: bool = True) -> int:
     return 0 if counts["FAIL"] == 0 and counts["INVALID"] == 0 else 1
 
 
+RULE_PATHS = ("rules", "config/suricata.yaml")
+
+
+def uncommitted_rule_changes() -> list[str]:
+    """File trong rules/ và config/suricata.yaml khác commit HEAD (kể cả file chưa track).
+
+    Suricata (run_offline.sh, run_live.sh) chạy luật lấy từ HEAD bằng git archive, còn
+    SID dùng để kiểm tra và chấm đọc từ thư mục làm việc: hai bên phải giống nhau.
+    """
+    done = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", *RULE_PATHS],
+                          capture_output=True, text=True, cwd=ROOT)
+    if done.returncode != 0:
+        raise RunnerError(f"Không kiểm tra được git status: {done.stderr.strip()}")
+    return [line[3:] for line in done.stdout.splitlines() if line.strip()]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--catalog", type=Path, default=ROOT / "tests/tests.csv")
@@ -385,8 +422,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--web-host", default="0.0.0.0", help="live: địa chỉ webserver lắng nghe (mặc định 0.0.0.0)")
     parser.add_argument("--web-port", type=int, default=8080, help="live: cổng webserver (mặc định 8080)")
     parser.add_argument("--no-web", action="store_true", help="live: không mở dashboard web, chỉ in ra terminal")
-    parser.add_argument("--no-lab", action="store_true", help="không tự bật/tắt nginx và bind9 (tự quản lý bằng start_lab.sh)")
-    parser.add_argument("--keep-lab", action="store_true", help="tự bật nginx/bind9 nhưng không tắt khi xong")
+    parser.add_argument("--web-linger", type=float, default=300.0,
+                        help="live: số giây dashboard và /report còn mở sau khi dừng phiên; Ctrl+C để thoát "
+                             "sớm, 0 để thoát ngay (mặc định 300)")
+    parser.add_argument("--no-lab", action="store_true",
+                        help="live: không tự bật/tắt nginx và bind9 (tự quản lý bằng start_lab.sh)")
+    parser.add_argument("--keep-lab", action="store_true", help="live: tự bật nginx/bind9 nhưng không tắt khi xong")
     parser.add_argument("--no-report", action="store_true", help="không tạo report.html")
     parser.add_argument("--run-offline", type=Path, default=ROOT / "scripts/run_offline.sh", help=argparse.SUPPRESS)
     parser.add_argument("--run-live", type=Path, default=ROOT / "scripts/run_live.sh", help=argparse.SUPPRESS)
@@ -399,8 +440,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cases = load_catalog(args.catalog)
         ipaddress.IPv4Address(args.client_ip)
-        if args.runs < 1 or args.refresh <= 0:
-            raise ValueError("--runs phải >= 1 và --refresh phải > 0")
+        if args.runs < 1 or args.refresh <= 0 or args.web_linger < 0:
+            raise ValueError("--runs phải >= 1, --refresh phải > 0 và --web-linger phải >= 0")
         if args.mode == "live" and not args.iface:
             raise ValueError("--mode live cần --iface (xem interface bằng: ip -4 route get 10.10.10.10)")
         if args.mode == "live" and (args.tests or args.runs != 1):
@@ -414,6 +455,22 @@ def main(argv: list[str] | None = None) -> int:
         for case in cases:
             print(f"{case.test_id} | {case.protocol:7} | {format_sids(case.expected_sids) or '(không SID)'} | {case.description}")
         return 0
+    try:
+        dirty = uncommitted_rule_changes()
+    except (RunnerError, OSError) as exc:
+        if args.mode:
+            print(f"Lỗi: {exc}", file=sys.stderr)
+            return 2
+        dirty = []
+    if dirty:
+        listing = ", ".join(dirty)
+        if args.mode:
+            print(f"Lỗi: luật/config chưa commit ({listing}). Suricata chạy luật của commit HEAD "
+                  "nên kết quả sẽ lệch với SID đọc từ thư mục làm việc. Commit (hoặc "
+                  "git restore) rồi chạy lại.", file=sys.stderr)
+            return 2
+        print(f"CẢNH BÁO: luật/config chưa commit ({listing}); --check dùng bản trong thư mục "
+              "làm việc, còn Suricata sẽ chạy bản của commit HEAD.", file=sys.stderr)
     if args.check:
         print(f"OK: {len(cases)} ca thử hợp lệ theo hợp đồng CSV và SID trong rule-files (chưa kiểm tra traffic).")
         return 0
@@ -424,8 +481,9 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=args.out or ROOT / "results" / f"suite_{args.mode}_{stamp}", stamp=stamp,
         client_ip=args.client_ip, catalog=args.catalog, pcap_dir=args.pcap_dir,
         run_offline=args.run_offline, run_live=args.run_live, iface=args.iface,
-        manage_lab=not args.no_lab, keep_lab=args.keep_lab, refresh=args.refresh,
-        web=not args.no_web, web_host=args.web_host, web_port=args.web_port, report=not args.no_report)
+        manage_lab=args.mode == "live" and not args.no_lab, keep_lab=args.keep_lab, refresh=args.refresh,
+        web=not args.no_web, web_host=args.web_host, web_port=args.web_port, web_linger=args.web_linger,
+        report=not args.no_report)
     if cfg.out_dir.exists():
         parser.error(f"Thư mục kết quả đã tồn tại: {cfg.out_dir}")
     try:

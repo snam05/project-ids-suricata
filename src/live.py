@@ -4,8 +4,9 @@ Live không dùng tests.csv (chỉ dành cho offline). Server bật Suricata b�
 run_live.sh, đọc nối tiếp eve.json (EveTailer, kiểu tail -f) để in alert mới, cập nhật
 thống kê real-time (live_summary.json cạnh eve.json) và hiển thị trên dashboard web
 (live_web.py). Khi bấm Ctrl+C: dừng Suricata, đọc nốt eve.json, lưu kết quả vào
-results/suite_live_<giờ>/ (evidence/, alerts.csv, metrics.json, manifest.json, report.html)
-và in bảng thống kê tổng kết.
+results/suite_live_<giờ>/ (evidence/, alerts.csv, metrics.json, manifest.json, report.html),
+in bảng thống kê tổng kết, rồi giữ dashboard và /report mở thêm --web-linger giây (Ctrl+C
+lần nữa để thoát sớm).
 """
 import csv
 import json
@@ -98,6 +99,7 @@ def _start_web(cfg: Settings, state: LiveState) -> LiveWebServer | None:
                           "Đổi cổng bằng --web-port hoặc tắt bằng --no-web.") from exc
     shown = guess_local_ip(cfg.client_ip) if cfg.web_host in ("0.0.0.0", "") else None
     url = web.url(shown)
+    web.url_shown = url
     state.set(web_url=url)
     print(f"[web] Dashboard live: {url}  (lắng nghe {cfg.web_host}:{web.bound_port})", flush=True)
     return web
@@ -108,6 +110,21 @@ def _stop_suricata(cfg: Settings) -> bool:
     if stopped.returncode != 0:
         print(f"CẢNH BÁO: run_live.sh stop lỗi: {(stopped.stderr or stopped.stdout).strip()}", file=sys.stderr)
     return stopped.returncode == 0
+
+
+def _linger(web: LiveWebServer, seconds: float, report: Path | None) -> None:
+    """Giữ dashboard và /report mở thêm `seconds` giây sau khi dừng; Ctrl+C để thoát sớm."""
+    if seconds <= 0:
+        return
+    where = f"{web.url_shown}report" if report else web.url_shown
+    print(f"\n[web] Dashboard{' và báo cáo' if report else ''} vẫn mở tại {where} trong "
+          f"{seconds:g} giây nữa. Ctrl+C để thoát ngay.", flush=True)
+    deadline = time.monotonic() + seconds
+    try:
+        while (left := deadline - time.monotonic()) > 0:
+            time.sleep(min(left, 0.5))
+    except KeyboardInterrupt:
+        pass
 
 
 def _ingest(state: LiveState, lines: list, summary_path: Path) -> None:
@@ -227,7 +244,12 @@ def serve(cfg: Settings, stop_event: threading.Event | None = None) -> int:
             print("CẢNH BÁO: phiên chưa đủ tin cậy (xem manifest.json: stop_ok, engine_stats_seen, "
                   "parser_errors, alert_count_check).", file=sys.stderr)
         if web is not None:
-            time.sleep(min(2 * cfg.refresh, 3))  # cho dashboard nhận bản chụp cuối "Đã dừng"
+            try:
+                time.sleep(min(2 * cfg.refresh, 3))  # cho dashboard nhận bản chụp cuối "Đã dừng"
+            except KeyboardInterrupt:
+                pass
+            else:
+                _linger(web, cfg.web_linger, report if report.is_file() else None)
         return 0 if manifest["valid"] else 1
     finally:
         if web is not None:
